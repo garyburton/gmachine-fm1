@@ -29,13 +29,14 @@ static uint8_t set_dirty;
 
 enum { MODE_LIVE = 0, MODE_SEQ = 1 };
 
-/* Light blue from Claude UI ref (same shot as pink #FAB2EB). */
-#define UI_INK   RGB(184, 232, 248)  /* #B8E8F8 — was white */
-#define UI_PLAY  RGB(200, 240, 255)  /* playhead */
+/* Strong cyan from Claude UI ref (same shot as pink #FAB2EB).
+ * Pale #B8E8F8 collapses to near-white in RGB565 — use saturated cyan. */
+#define UI_INK   RGB(103, 232, 249)  /* #67E8F9 */
+#define UI_PLAY  RGB(165, 243, 252)  /* lighter cyan playhead */
 #define UI_PINK  RGB(250, 178, 235)  /* #FAB2EB accent */
-#define UI_MUTED RGB(136, 136, 136)
+#define UI_MUTED RGB(100, 120, 130)
 #define UI_BG    RGB(10, 10, 10)
-#define UI_CARD  RGB(28, 30, 34)
+#define UI_CARD  RGB(18, 28, 34)
 
 static struct {
     uint32_t keys, btn;

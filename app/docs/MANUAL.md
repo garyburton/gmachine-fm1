@@ -59,6 +59,6 @@ Two engines (ENV / LFO):
 - **FM** — dedicated 2-op FM set (MetalSynth-ish hats/cymbals; FM membrane
   kicks/toms; FM+noise snare/clap).
 
-Chrome ink / playhead: light blue `#B8E8F8`; accents pink `#FAB2EB`.
+Chrome ink / playhead: cyan `#67E8F9`; accents pink `#FAB2EB`.
 
 No samples. Voices: kick, snare, hats, toms, crash, ride, clap.
