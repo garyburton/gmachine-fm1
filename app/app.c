@@ -3,14 +3,14 @@
 /* Gmachine: Euclidean drum machine on fm1-base.
  * PLAY run/stop · SELECT BPM (or EDIT/ENV page) · SEQ Euclidean geometry
  * PRESET = engine preset (Drums ANA / Drums FM; more later)
- * ENV / LFO = sticky env / LFO pages for current voice
- * EDIT = tone params (no DECAY) · Black keys = drum voice */
+ * ENV = ADSR shape (K1-4=A/D/S/R, SELECT=amp/filter/pitch)
+ * LFO = sticky LFO stubs · EDIT = tone/FM params · Black keys = drum voice */
 #include "fastmath.h"
 #include "gm_core.c"
 #include "euclid.c"
 #include "touch.h"
 
-#define SET_MAGIC 0x474D3034u /* GM04 — preset + per-voice LFO stubs */
+#define SET_MAGIC 0x474D3035u /* GM05 — ADSR destinations + expanded EDIT params */
 enum { ENGINE_ANA = 0, ENGINE_FM = 1, PRESET_N = 2 };
 typedef struct {
     uint32_t magic;
@@ -24,6 +24,7 @@ typedef struct {
     int16_t params[Z_NVOICE][Z_PARAM_MAX];
     int16_t lfo_rate[Z_NVOICE];   /* 1..100 — stub until LFO DSP */
     int16_t lfo_depth[Z_NVOICE];  /* 0..100 */
+    int16_t adsr[Z_NVOICE][Z_NDEST][Z_NADSR];
 } settings_t;
 
 static settings_t set;
@@ -48,7 +49,8 @@ static struct {
     uint8_t redraw;
     uint8_t step_page;      /* 0 = steps 0–15, 1 = 16–31 (manual when stopped) */
     uint8_t panel;          /* PANEL_* sticky overlay */
-    uint8_t param_page;     /* EDIT / ENV pages of 4; SELECT encoder */
+    uint8_t param_page;     /* EDIT pages of 4; SELECT encoder */
+    uint8_t env_dest;       /* Z_DEST_* on ENV page; SELECT encoder */
     char msg[2][24];
     uint32_t msg_until;
 } ui;
@@ -216,6 +218,7 @@ static void settings_capture(void)
         for (i = 0; i < Z_PARAM_MAX; i++)
             set.params[v][i] = (int16_t)z_param_get(v, i);
     }
+    z_adsr_snapshot(set.adsr);
     set.bpm = (int16_t)z_bpm();
     set.swing = (int8_t)z_swing();
     /* voice + engine are UI state — leave them */
@@ -237,6 +240,7 @@ static void settings_defaults(void)
         set.lfo_rate[v] = 50;
         set.lfo_depth[v] = 0;
     }
+    z_adsr_snapshot(set.adsr);
 }
 
 static void settings_apply(void)
@@ -256,6 +260,7 @@ static void settings_apply(void)
         for (i = 0; i < z_param_count(v); i++)
             z_param_set(v, i, set.params[v][i]);
     }
+    z_adsr_restore(set.adsr);
     arm_seq_voice(set.voice);
 }
 
@@ -457,10 +462,10 @@ static void draw_euclid_geometry(int n, uint32_t mask, int cur)
     }
 }
 
-static void draw_param_grid(int v, int env_group, const char *title)
+static void draw_param_grid(int v, const char *title)
 {
     char t[32];
-    int cnt = env_group ? z_env_param_count(v) : z_edit_param_count(v);
+    int cnt = z_param_count(v);
     int pages = (cnt + 3) / 4;
     int j;
     uint32_t now = plat_ms();
@@ -489,7 +494,7 @@ static void draw_param_grid(int v, int env_group, const char *title)
     }
     for (j = 0; j < 4; j++) {
         int slot = (int)ui.param_page * 4 + j;
-        int idx = env_group ? z_env_param_index(v, slot) : z_edit_param_index(v, slot);
+        int idx = (slot < cnt) ? slot : -1;
         int32_t x = 6 + (j % 2) * 116;
         int32_t y = 44 + (j / 2) * 90;
         cv_rect(x, y, 112, 82, UI_INK);
@@ -564,14 +569,117 @@ static void draw_edit(void)
 {
     char title[24] = "";
     text_cat(title, voice_say(cur_voice()));
-    draw_param_grid(cur_voice(), 0, title);
+    draw_param_grid(cur_voice(), title);
+}
+
+static const char *dest_say(int d)
+{
+    if (d == Z_DEST_FILT) return "FILTER";
+    if (d == Z_DEST_PITCH) return "PITCH";
+    return "AMP";
+}
+
+static void draw_line_pts(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)
+{
+    int32_t dx = x1 - x0, dy = y1 - y0;
+    int32_t adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
+    int32_t n = adx > ady ? adx : ady;
+    int32_t i;
+    if (n < 1) { draw_dot(x0, y0, 1, c); return; }
+    for (i = 0; i <= n; i++) {
+        int32_t x = x0 + dx * i / n;
+        int32_t y = y0 + dy * i / n;
+        draw_dot(x, y, 1, c);
+    }
+}
+
+static void draw_adsr_shape(int a, int d, int s, int r, int32_t x0, int32_t y0, int32_t w, int32_t h)
+{
+    int aw, dw, rw, sw;
+    int32_t yb = y0 + h - 1;
+    int32_t yt = y0;
+    int32_t ys;
+    int32_t xA, xD, xS, xR;
+    aw = 8 + (a * (w * 28 / 100)) / 100;
+    dw = 8 + (d * (w * 28 / 100)) / 100;
+    rw = 8 + (r * (w * 28 / 100)) / 100;
+    sw = w - aw - dw - rw;
+    if (sw < 10) {
+        int shrink = 10 - sw;
+        if (aw > shrink + 6) { aw -= shrink; shrink = 0; }
+        else { shrink -= (aw - 6); aw = 6; }
+        if (shrink && dw > shrink + 6) { dw -= shrink; shrink = 0; }
+        else if (shrink) { shrink -= (dw - 6); dw = 6; }
+        if (shrink && rw > shrink + 6) { rw -= shrink; shrink = 0; }
+        else if (shrink) { rw = 6; }
+        sw = w - aw - dw - rw;
+        if (sw < 6) sw = 6;
+    }
+    ys = yb - (s * (h - 1)) / 100;
+    xA = x0; xD = x0 + aw; xS = xD + dw; xR = xS + sw;
+    /* baseline */
+    cv_rect(x0, yb, w, 1, RGB(40, 44, 50));
+    draw_line_pts(xA, yb, xD, yt, UI_PINK);
+    draw_line_pts(xD, yt, xS, ys, UI_PINK);
+    draw_line_pts(xS, ys, xR, ys, UI_INK);
+    draw_line_pts(xR, ys, x0 + w - 1, yb, UI_PINK);
+    draw_dot(xD, yt, 2, UI_INK);
+    draw_dot(xS, ys, 2, UI_INK);
 }
 
 static void draw_env(void)
 {
-    char title[24] = "ENV ";
-    text_cat(title, voice_say(cur_voice()));
-    draw_param_grid(cur_voice(), 1, title);
+    char t[32];
+    int v = cur_voice();
+    int dest = (int)ui.env_dest;
+    int a, d, s, r;
+    int j;
+    uint32_t now = plat_ms();
+    static const char *const KLAB[4] = { "A", "D", "S", "R" };
+    static const char *const KNOB[4] = { "K1", "K2", "K3", "K4" };
+
+    if (dest < 0 || dest >= Z_NDEST) dest = Z_DEST_AMP;
+    a = z_adsr_get(v, dest, Z_ADSR_A);
+    d = z_adsr_get(v, dest, Z_ADSR_D);
+    s = z_adsr_get(v, dest, Z_ADSR_S);
+    r = z_adsr_get(v, dest, Z_ADSR_R);
+
+    cv_begin(240, 240, UI_BG);
+    cv_text(8, 6, &FONT_B, "ENV", UI_INK);
+    {
+        char hdr[28] = "";
+        text_cat(hdr, voice_say(v));
+        text_cat(hdr, " ");
+        text_cat(hdr, dest_say(dest));
+        cv_text(234 - text_w(&FONT_XS, hdr), 10, &FONT_XS, hdr, UI_MUTED);
+    }
+    if (now < ui.msg_until && ui.msg[0][0]) {
+        int32_t x = cv_text(8, 26, &FONT_XS, ui.msg[0], UI_INK);
+        if (ui.msg[1][0])
+            cv_text(x + 6, 26, &FONT_XS, ui.msg[1], UI_PINK);
+    }
+    cv_rect(8, 40, 224, 100, UI_INK);
+    cv_rect(9, 41, 222, 98, UI_CARD);
+    draw_adsr_shape(a, d, s, r, 16, 48, 208, 82);
+
+    for (j = 0; j < 4; j++) {
+        int val = (j == 0) ? a : (j == 1) ? d : (j == 2) ? s : r;
+        int32_t x = 6 + j * 58;
+        int32_t y = 152;
+        int32_t bw = val;
+        if (bw < 0) bw = 0;
+        if (bw > 100) bw = 100;
+        cv_rect(x, y, 56, 78, UI_INK);
+        cv_rect(x + 1, y + 1, 54, 76, UI_CARD);
+        cv_text(x + 4, y + 4, &FONT_XS, KLAB[j], UI_MUTED);
+        cv_text(x + 4, y + 58, &FONT_XS, KNOB[j], UI_MUTED);
+        int_text(val, t);
+        cv_text(x + 52 - text_w(&FONT_B, t), y + 4, &FONT_B, t, UI_INK);
+        cv_rect(x + 4, y + 28, 48, 6, RGB(40, 44, 50));
+        if (bw > 0)
+            cv_rect(x + 4, y + 28, bw * 48 / 100, 6, UI_PINK);
+    }
+    cv_blit(0, 0);
 }
 
 static void draw(void)
@@ -826,9 +934,32 @@ static void input(void)
             apply_preset((int)set.engine + (int)e);
             continue;
         }
-        if (ui.panel == PANEL_EDIT || ui.panel == PANEL_ENV) {
-            int env = (ui.panel == PANEL_ENV);
-            int cnt = env ? z_env_param_count(v) : z_edit_param_count(v);
+        if (ui.panel == PANEL_ENV) {
+            if ((int)k == EN_SELECT) {
+                int d = ((int)ui.env_dest + (int)e) % Z_NDEST;
+                if (d < 0) d += Z_NDEST;
+                ui.env_dest = (uint8_t)d;
+                app_say(dest_say(d), "");
+            } else if ((int)k >= EN_K1 && (int)k <= EN_K4) {
+                int which = (int)k - EN_K1;
+                int cur = z_adsr_get(v, (int)ui.env_dest, which);
+                int nv = clampi(cur + (int)e, 0, 100);
+                if (nv != cur) {
+                    z_adsr_set(v, (int)ui.env_dest, which, nv);
+                    settings_capture();
+                    mark_dirty();
+                    if (!z_playing())
+                        queue_pend(v, 0.9f);
+                    if (!z_playing()) {
+                        static const char *const NM[4] = { "ATK", "DCY", "SUS", "REL" };
+                        app_say(NM[which], "");
+                    }
+                }
+            }
+            continue;
+        }
+        if (ui.panel == PANEL_EDIT) {
+            int cnt = z_param_count(v);
             if ((int)k == EN_SELECT) {
                 int pages = (cnt + 3) / 4;
                 int pg;
@@ -841,9 +972,8 @@ static void input(void)
                     app_say("PAGE", t);
                 }
             } else if ((int)k >= EN_K1 && (int)k <= EN_K4) {
-                int slot = (int)ui.param_page * 4 + ((int)k - EN_K1);
-                int idx = env ? z_env_param_index(v, slot) : z_edit_param_index(v, slot);
-                if (idx >= 0) {
+                int idx = (int)ui.param_page * 4 + ((int)k - EN_K1);
+                if (idx >= 0 && idx < cnt) {
                     const z_param_def_t *d = z_param_def(v, idx);
                     int step = (d->max - d->min > 60) ? 2 : 1;
                     int nv = clampi(z_param_get(v, idx) + (int)e * step, d->min, d->max);
@@ -995,17 +1125,16 @@ int app_expect(const char *what, int *got)
     if (!strcmp(what, "edit")) { *got = (ui.panel == PANEL_EDIT); return 1; }
     if (!strcmp(what, "panel")) { *got = ui.panel; return 1; }
     if (!strcmp(what, "ppage")) { *got = ui.param_page; return 1; }
-    if (!strcmp(what, "decay")) {
-        int idx = z_env_param_index(v, 0);
-        *got = (idx >= 0) ? z_param_get(v, idx) : 0;
-        return 1;
-    }
+    if (!strcmp(what, "edest")) { *got = ui.env_dest; return 1; }
+    if (!strcmp(what, "atk")) { *got = z_adsr_get(v, (int)ui.env_dest, Z_ADSR_A); return 1; }
+    if (!strcmp(what, "dcy")) { *got = z_adsr_get(v, (int)ui.env_dest, Z_ADSR_D); return 1; }
+    if (!strcmp(what, "sus")) { *got = z_adsr_get(v, (int)ui.env_dest, Z_ADSR_S); return 1; }
+    if (!strcmp(what, "rel")) { *got = z_adsr_get(v, (int)ui.env_dest, Z_ADSR_R); return 1; }
     if (!strcmp(what, "lrate")) { *got = set.lfo_rate[v]; return 1; }
     if (!strcmp(what, "ldepth")) { *got = set.lfo_depth[v]; return 1; }
     if (!strcmp(what, "p0")) {
-        int slot = (int)ui.param_page * 4;
-        int idx = z_edit_param_index(v, slot);
-        *got = (idx >= 0) ? z_param_get(v, idx) : 0;
+        int idx = (int)ui.param_page * 4;
+        *got = (idx < z_param_count(v)) ? z_param_get(v, idx) : 0;
         return 1;
     }
     return 0;

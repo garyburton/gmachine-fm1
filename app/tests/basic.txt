@@ -16,10 +16,25 @@ expect engine 0
 tap ENV
 wait 30
 expect panel 2
-expect decay 100
+expect edest 0
+expect atk 2
+expect dcy 55
 turn K1 5
 wait 30
-expect decay 110
+expect atk 7
+turn K2 5
+wait 30
+expect dcy 60
+turn SELECT 1
+wait 30
+expect edest 1
+expect atk 1
+turn SELECT 1
+wait 30
+expect edest 2
+turn SELECT 1
+wait 30
+expect edest 0
 tap ENV
 wait 30
 expect panel 0
@@ -72,7 +87,7 @@ expect n 12
 expect mode 1
 expect page 0
 expect engine 0
-# sound edit: LEVEL on K1 (DECAY is on ENV, not EDIT)
+# sound edit: LEVEL on K1; ADSR lives on ENV
 tap EDIT
 wait 30
 expect edit 1

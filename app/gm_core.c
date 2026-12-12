@@ -71,22 +71,29 @@ static float v_click_env[Z_NVOICE], v_click_gain[Z_NVOICE], v_click_coeff[Z_NVOI
 static float z_pitch_coeff;
 static float v_fm_idx[Z_NVOICE];          /* 2-op FM modulation index */
 static float v_fm_ratio[Z_NVOICE];        /* modulator / carrier */
+static float v_fm_fb[Z_NVOICE];           /* mild feedback */
+static float v_filt_env[Z_NVOICE], v_pitch_env[Z_NVOICE];
+static uint8_t v_amp_stage[Z_NVOICE], v_filt_stage[Z_NVOICE], v_pitch_stage[Z_NVOICE];
+static float v_amp_coeff[Z_NVOICE], v_filt_coeff[Z_NVOICE], v_pitch_coeff_e[Z_NVOICE];
+static float v_amp_target[Z_NVOICE], v_filt_target[Z_NVOICE], v_pitch_target[Z_NVOICE];
+enum { ST_OFF = 0, ST_A = 1, ST_D = 2, ST_S = 3, ST_R = 4 };
 
+/* Tone params only (EDIT). Amp envelope is ADSR via z_adsr_*. */
 static const z_param_def_t SYNTH_PARAMS[Z_NVOICE][Z_PARAM_MAX] = {
-    /* name, min, max, def, env */
-    /*KICK*/   {{"LEVEL",0,150,100,0},{"PITCH",-12,12,0,0},{"DECAY",10,250,100,1},{"CLICK",0,100,0,0}},
-    /*TOM1*/   {{"LEVEL",0,150,100,0},{"PITCH",-12,12,0,0},{"DECAY",10,250,100,1},{"TONE",0,100,100,0}},
-    /*SNARE*/  {{"LEVEL",0,150,100,0},{"DECAY",10,250,100,1},{"PITCH",-12,12,0,0},{"SNAP",0,100,100,0},{"BODY",0,100,100,0},{"BRIGHT",0,100,60,0}},
-    /*TOM2*/   {{"LEVEL",0,150,100,0},{"PITCH",-12,12,0,0},{"DECAY",10,250,100,1},{"TONE",0,100,100,0}},
-    /*CHAT*/   {{"LEVEL",0,150,100,0},{"DECAY",10,250,100,1},{"BRIGHT",0,100,50,0}},
-    /*TOM3*/   {{"LEVEL",0,150,100,0},{"PITCH",-12,12,0,0},{"DECAY",10,250,100,1},{"TONE",0,100,100,0}},
-    /*OHAT*/   {{"LEVEL",0,150,100,0},{"DECAY",10,250,100,1},{"BRIGHT",0,100,50,0}},
-    /*CRASH*/  {{"LEVEL",0,150,100,0},{"DECAY",10,250,100,1},{"BRIGHT",0,100,50,0},{"METAL",0,100,50,0}},
-    /*EXTRA*/  {{"LEVEL",0,150,100,0},{"PITCH",-12,12,0,0},{"DECAY",10,250,100,1},{"WAVE",0,100,100,0}},
-    /*RIDE*/   {{"LEVEL",0,150,100,0},{"DECAY",10,250,100,1},{"PING",0,100,50,0},{"STICK",0,100,50,0}},
+    /*KICK*/   {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"CLICK",0,100,20},{"TONE",0,100,70},{"NOISE",0,100,10},{"DRIVE",0,100,0},{"RATIO",1,200,32},{"INDEX",0,100,45},{"COLOR",0,100,50},{"FB",0,100,0}},
+    /*TOM1*/   {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"TONE",0,100,100},{"NOISE",0,100,0},{"DRIVE",0,100,0},{"RATIO",1,200,32},{"INDEX",0,100,35},{"COLOR",0,100,50}},
+    /*SNARE*/  {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"SNAP",0,100,100},{"BODY",0,100,100},{"BRIGHT",0,100,60},{"NOISE",0,100,70},{"RATIO",1,200,45},{"INDEX",0,100,40},{"COLOR",0,100,55},{"DRIVE",0,100,0}},
+    /*TOM2*/   {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"TONE",0,100,100},{"NOISE",0,100,0},{"DRIVE",0,100,0},{"RATIO",1,200,32},{"INDEX",0,100,32},{"COLOR",0,100,50}},
+    /*CHAT*/   {{"LEVEL",0,150,100},{"BRIGHT",0,100,50},{"TONE",0,100,60},{"NOISE",0,100,40},{"RATIO",1,200,47},{"INDEX",0,100,70},{"COLOR",0,100,55},{"METAL",0,100,30}},
+    /*TOM3*/   {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"TONE",0,100,100},{"NOISE",0,100,0},{"DRIVE",0,100,0},{"RATIO",1,200,24},{"INDEX",0,100,30},{"COLOR",0,100,50}},
+    /*OHAT*/   {{"LEVEL",0,150,100},{"BRIGHT",0,100,50},{"TONE",0,100,55},{"NOISE",0,100,35},{"RATIO",1,200,62},{"INDEX",0,100,75},{"COLOR",0,100,50},{"METAL",0,100,40}},
+    /*CRASH*/  {{"LEVEL",0,150,100},{"BRIGHT",0,100,50},{"METAL",0,100,50},{"NOISE",0,100,40},{"RATIO",1,200,81},{"INDEX",0,100,80},{"COLOR",0,100,60},{"DRIVE",0,100,10}},
+    /*EXTRA*/  {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"WAVE",0,100,100},{"NOISE",0,100,55},{"RATIO",1,200,70},{"INDEX",0,100,50},{"COLOR",0,100,50},{"DRIVE",0,100,0}},
+    /*RIDE*/   {{"LEVEL",0,150,100},{"PING",0,100,50},{"STICK",0,100,50},{"BRIGHT",0,100,40},{"RATIO",1,200,190},{"INDEX",0,100,55},{"COLOR",0,100,50},{"NOISE",0,100,20}},
 };
-static const uint8_t SYNTH_PARAM_COUNT[Z_NVOICE] = {4, 4, 6, 4, 3, 4, 3, 4, 4, 4};
+static const uint8_t SYNTH_PARAM_COUNT[Z_NVOICE] = {10, 8, 10, 8, 8, 8, 8, 8, 8, 8};
 static int16_t sp_synth[Z_NVOICE][Z_PARAM_MAX];
+static int16_t sp_adsr[Z_NVOICE][Z_NDEST][Z_NADSR];
 
 static float z_white(void)
 {
@@ -153,10 +160,27 @@ void z_init(float sample_rate_hz, uint32_t seed)
         v_choke[v] = 0; v_pmul[v] = 1.0f; v_fend[v] = 0.0f;
         v_aux[v] = v_aux2[v] = 0.0f; v_hp_coeff[v] = 0.0f;
         v_click_env[v] = v_click_gain[v] = v_click_coeff[v] = 0.0f;
-        v_fm_idx[v] = 0.0f; v_fm_ratio[v] = 1.0f;
+        v_fm_idx[v] = 0.0f; v_fm_ratio[v] = 1.0f; v_fm_fb[v] = 0.0f;
         v_coeff[v] = 0.0f;
+        v_filt_env[v] = v_pitch_env[v] = 0.0f;
+        v_amp_stage[v] = v_filt_stage[v] = v_pitch_stage[v] = ST_OFF;
+        v_amp_coeff[v] = v_filt_coeff[v] = v_pitch_coeff_e[v] = 0.0f;
+        v_amp_target[v] = v_filt_target[v] = v_pitch_target[v] = 0.0f;
         for (i = 0; i < Z_PARAM_MAX; i++)
             sp_synth[v][i] = i < SYNTH_PARAM_COUNT[v] ? SYNTH_PARAMS[v][i].def : 0;
+        /* Amp defaults: short A, medium D, S=0, R follows D. Filt/pitch milder. */
+        sp_adsr[v][Z_DEST_AMP][Z_ADSR_A] = 2;
+        sp_adsr[v][Z_DEST_AMP][Z_ADSR_D] = 55;
+        sp_adsr[v][Z_DEST_AMP][Z_ADSR_S] = 0;
+        sp_adsr[v][Z_DEST_AMP][Z_ADSR_R] = 35;
+        sp_adsr[v][Z_DEST_FILT][Z_ADSR_A] = 1;
+        sp_adsr[v][Z_DEST_FILT][Z_ADSR_D] = 40;
+        sp_adsr[v][Z_DEST_FILT][Z_ADSR_S] = 0;
+        sp_adsr[v][Z_DEST_FILT][Z_ADSR_R] = 30;
+        sp_adsr[v][Z_DEST_PITCH][Z_ADSR_A] = 0;
+        sp_adsr[v][Z_DEST_PITCH][Z_ADSR_D] = 45;
+        sp_adsr[v][Z_DEST_PITCH][Z_ADSR_S] = 0;
+        sp_adsr[v][Z_DEST_PITCH][Z_ADSR_R] = 25;
     }
     /* v1: single sequenced track = kick E(4,16) */
     z_lane_set_euclid(Z_KICK, 4, 16, 0);
@@ -321,35 +345,6 @@ int z_param_count(int voice)
     return SYNTH_PARAM_COUNT[voice];
 }
 
-static int z_count_group(int voice, int want_env)
-{
-    int i, n = 0, c;
-    if (voice < 0 || voice >= Z_NVOICE) return 0;
-    c = SYNTH_PARAM_COUNT[voice];
-    for (i = 0; i < c; i++)
-        if ((SYNTH_PARAMS[voice][i].env != 0) == (want_env != 0)) n++;
-    return n;
-}
-
-static int z_map_group(int voice, int slot, int want_env)
-{
-    int i, n = 0, c;
-    if (voice < 0 || voice >= Z_NVOICE || slot < 0) return -1;
-    c = SYNTH_PARAM_COUNT[voice];
-    for (i = 0; i < c; i++) {
-        if ((SYNTH_PARAMS[voice][i].env != 0) == (want_env != 0)) {
-            if (n == slot) return i;
-            n++;
-        }
-    }
-    return -1;
-}
-
-int z_edit_param_count(int voice) { return z_count_group(voice, 0); }
-int z_edit_param_index(int voice, int slot) { return z_map_group(voice, slot, 0); }
-int z_env_param_count(int voice) { return z_count_group(voice, 1); }
-int z_env_param_index(int voice, int slot) { return z_map_group(voice, slot, 1); }
-
 const z_param_def_t *z_param_def(int voice, int i)
 {
     if (voice < 0 || voice >= Z_NVOICE || i < 0 || i >= SYNTH_PARAM_COUNT[voice]) return 0;
@@ -363,25 +358,13 @@ int z_param_get(int voice, int i)
 void z_param_set(int voice, int i, int v)
 {
     const z_param_def_t *d;
-    int di;
     if (voice < 0 || voice >= Z_NVOICE || i < 0 || i >= SYNTH_PARAM_COUNT[voice]) return;
     d = &SYNTH_PARAMS[voice][i];
     if (v < d->min) v = d->min;
     if (v > d->max) v = d->max;
     sp_synth[voice][i] = (int16_t)v;
-    /* Live-apply while the voice is still sounding — no audition click. */
-    if (v_env[voice] <= 0.0001f) return;
-    if (i == 0) { /* LEVEL */
+    if (v_env[voice] > 0.0001f && i == 0)
         v_level[voice] = v_vel[voice] * r_gain[voice] * (float)v * 0.01f;
-        return;
-    }
-    di = (voice == Z_SNARE || voice == Z_CLOSED_HAT || voice == Z_OPEN_HAT
-          || voice == Z_CRASH || voice == Z_RIDE) ? 1 : 2;
-    if (i == di) { /* DECAY */
-        float dmul = (float)v * 0.01f;
-        if (dmul < 0.02f) dmul = 0.02f;
-        v_coeff[voice] = z_expf(-1.0f / (r_tau[voice] * r_decay_mul * dmul * z_sr));
-    }
 }
 void z_params_snapshot(int16_t synth[Z_NVOICE][Z_PARAM_MAX])
 {
@@ -405,8 +388,163 @@ void z_params_restore(const int16_t synth[Z_NVOICE][Z_PARAM_MAX])
         }
 }
 
+static float z_adsr_time(int which, int p)
+{
+    float x = (float)p * 0.01f;
+    if (x < 0.0f) x = 0.0f;
+    if (x > 1.0f) x = 1.0f;
+    if (which == Z_ADSR_A) return 0.001f + x * x * 0.35f;      /* ~1ms..350ms */
+    if (which == Z_ADSR_D) return 0.008f + x * x * 1.40f;      /* ~8ms..1.4s */
+    if (which == Z_ADSR_R) return 0.008f + x * x * 1.60f;      /* ~8ms..1.6s */
+    return 0.05f;
+}
+
+static float z_adsr_coeff_for(int which, int p)
+{
+    float t = z_adsr_time(which, p);
+    if (t < 0.0005f) t = 0.0005f;
+    return z_expf(-1.0f / (t * z_sr));
+}
+
+int z_adsr_get(int voice, int dest, int which)
+{
+    if (voice < 0 || voice >= Z_NVOICE) return 0;
+    if (dest < 0 || dest >= Z_NDEST || which < 0 || which >= Z_NADSR) return 0;
+    return sp_adsr[voice][dest][which];
+}
+
+void z_adsr_set(int voice, int dest, int which, int v)
+{
+    if (voice < 0 || voice >= Z_NVOICE) return;
+    if (dest < 0 || dest >= Z_NDEST || which < 0 || which >= Z_NADSR) return;
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
+    sp_adsr[voice][dest][which] = (int16_t)v;
+    /* Live reshape amp coeffs while sounding. */
+    if (dest == Z_DEST_AMP && v_amp_stage[voice] != ST_OFF) {
+        if (which == Z_ADSR_A && v_amp_stage[voice] == ST_A)
+            v_amp_coeff[voice] = z_adsr_coeff_for(Z_ADSR_A, v);
+        else if (which == Z_ADSR_D && v_amp_stage[voice] == ST_D)
+            v_amp_coeff[voice] = z_adsr_coeff_for(Z_ADSR_D, v);
+        else if (which == Z_ADSR_R && v_amp_stage[voice] == ST_R)
+            v_amp_coeff[voice] = z_adsr_coeff_for(Z_ADSR_R, v);
+        else if (which == Z_ADSR_S && v_amp_stage[voice] == ST_D)
+            v_amp_target[voice] = (float)v * 0.01f;
+    }
+}
+
+void z_adsr_snapshot(int16_t out[Z_NVOICE][Z_NDEST][Z_NADSR])
+{
+    int v, d, w;
+    if (!out) return;
+    for (v = 0; v < Z_NVOICE; v++)
+        for (d = 0; d < Z_NDEST; d++)
+            for (w = 0; w < Z_NADSR; w++)
+                out[v][d][w] = sp_adsr[v][d][w];
+}
+
+void z_adsr_restore(const int16_t in[Z_NVOICE][Z_NDEST][Z_NADSR])
+{
+    int v, d, w;
+    if (!in) return;
+    for (v = 0; v < Z_NVOICE; v++)
+        for (d = 0; d < Z_NDEST; d++)
+            for (w = 0; w < Z_NADSR; w++) {
+                int x = in[v][d][w];
+                if (x < 0) x = 0;
+                if (x > 100) x = 100;
+                sp_adsr[v][d][w] = (int16_t)x;
+            }
+}
+
+/* One-shot ADSR: A → D → (hit S) → R → off. */
+static void z_adsr_start(int voice, int dest)
+{
+    float *env;
+    uint8_t *stage;
+    float *coeff;
+    float *target;
+    int a = sp_adsr[voice][dest][Z_ADSR_A];
+    if (dest == Z_DEST_AMP) {
+        env = &v_env[voice]; stage = &v_amp_stage[voice];
+        coeff = &v_amp_coeff[voice]; target = &v_amp_target[voice];
+    } else if (dest == Z_DEST_FILT) {
+        env = &v_filt_env[voice]; stage = &v_filt_stage[voice];
+        coeff = &v_filt_coeff[voice]; target = &v_filt_target[voice];
+    } else {
+        env = &v_pitch_env[voice]; stage = &v_pitch_stage[voice];
+        coeff = &v_pitch_coeff_e[voice]; target = &v_pitch_target[voice];
+    }
+    *env = 0.0f;
+    *target = 1.0f;
+    if (a <= 0) {
+        *env = 1.0f;
+        *stage = ST_D;
+        *target = (float)sp_adsr[voice][dest][Z_ADSR_S] * 0.01f;
+        *coeff = z_adsr_coeff_for(Z_ADSR_D, sp_adsr[voice][dest][Z_ADSR_D]);
+    } else {
+        *stage = ST_A;
+        *coeff = z_adsr_coeff_for(Z_ADSR_A, a);
+    }
+}
+
+static void z_adsr_tick_one(int voice, int dest, float *env, uint8_t *stage,
+                            float *coeff, float *target)
+{
+    float e = *env;
+    if (*stage == ST_OFF) { *env = 0.0f; return; }
+    if (*stage == ST_A) {
+        e = *target - (*target - e) * (*coeff);
+        if (e >= 0.995f) {
+            e = 1.0f;
+            *stage = ST_D;
+            *target = (float)sp_adsr[voice][dest][Z_ADSR_S] * 0.01f;
+            *coeff = z_adsr_coeff_for(Z_ADSR_D, sp_adsr[voice][dest][Z_ADSR_D]);
+        }
+    } else if (*stage == ST_D) {
+        e = *target + (e - *target) * (*coeff);
+        if (z_fabsf(e - *target) < 0.004f) {
+            e = *target;
+            /* one-shot: go to release immediately */
+            *stage = ST_R;
+            *target = 0.0f;
+            *coeff = z_adsr_coeff_for(Z_ADSR_R, sp_adsr[voice][dest][Z_ADSR_R]);
+        }
+    } else if (*stage == ST_R) {
+        e = e * (*coeff);
+        if (e < 0.001f) {
+            e = 0.0f;
+            *stage = ST_OFF;
+        }
+    }
+    *env = e;
+}
+
+static void z_adsr_tick_all(int v)
+{
+    z_adsr_tick_one(v, Z_DEST_AMP, &v_env[v], &v_amp_stage[v], &v_amp_coeff[v], &v_amp_target[v]);
+    z_adsr_tick_one(v, Z_DEST_FILT, &v_filt_env[v], &v_filt_stage[v], &v_filt_coeff[v], &v_filt_target[v]);
+    z_adsr_tick_one(v, Z_DEST_PITCH, &v_pitch_env[v], &v_pitch_stage[v], &v_pitch_coeff_e[v], &v_pitch_target[v]);
+}
+
+static int z_p(int voice, int i, int fallback)
+{
+    if (i < 0 || i >= SYNTH_PARAM_COUNT[voice]) return fallback;
+    return sp_synth[voice][i];
+}
+
+static float z_ratio_of(int voice, int idx, float def)
+{
+    int r = z_p(voice, idx, (int)(def * 32.0f));
+    float x = (float)r / 32.0f;
+    if (x < 0.05f) x = 0.05f;
+    return x;
+}
+
 void z_trigger(int voice, float velocity)
 {
+    int16_t semi = 0;
+    float tone = 1.0f;
     if (voice < 0 || voice >= Z_NVOICE) return;
     if (velocity < 0.0f) velocity = 0.0f;
     if (velocity > 1.0f) velocity = 1.0f;
@@ -414,137 +552,146 @@ void z_trigger(int voice, float velocity)
     v_choke[voice] = 0;
     v_phase[voice] = 0.0f;
     v_phase2[voice] = 0.0f;
-    v_env[voice] = 1.0f;
     v_click_env[voice] = 0.0f;
     v_aux[voice] = 1.0f;
     v_aux2[voice] = 0.0f;
+    v_fm_fb[voice] = 0.0f;
     v_hp_coeff[voice] = r_hp[voice] * r_bright > 1.0f ? 1.0f : r_hp[voice] * r_bright;
+
+    /* pitch offset where present */
+    if (voice == Z_KICK || voice == Z_TOM1 || voice == Z_TOM2
+        || voice == Z_TOM3 || voice == Z_SNARE || voice == Z_EXTRA1)
+        semi = (int16_t)z_p(voice, 1, 0);
+    v_pmul[voice] = semi ? z_exp2f((float)semi / 12.0f) : 1.0f;
+    v_vel[voice] = velocity;
+    v_level[voice] = velocity * r_gain[voice] * (float)z_p(voice, 0, 100) * 0.01f;
+    v_freq[voice] = r_f0[voice] * r_pitch_mul * v_pmul[voice];
     {
-        int di = (voice == Z_SNARE || voice == Z_CLOSED_HAT || voice == Z_OPEN_HAT
-                  || voice == Z_CRASH || voice == Z_RIDE) ? 1 : 2;
-        float dmul = (float)sp_synth[voice][di] * 0.01f;
-        int16_t semi = 0;
-        if (voice == Z_SNARE) semi = sp_synth[voice][2];
-        else if (voice == Z_KICK || voice == Z_TOM1 || voice == Z_TOM2
-                 || voice == Z_TOM3 || voice == Z_EXTRA1)
-            semi = sp_synth[voice][1];
-        if (dmul < 0.02f) dmul = 0.02f;
-        v_pmul[voice] = semi ? z_exp2f((float)semi / 12.0f) : 1.0f;
-        v_vel[voice] = velocity;
-        v_level[voice] = velocity * r_gain[voice] * (float)sp_synth[voice][0] * 0.01f;
-        v_coeff[voice] = z_expf(-1.0f / (r_tau[voice] * r_decay_mul * dmul * z_sr));
-        v_freq[voice] = r_f0[voice] * r_pitch_mul * v_pmul[voice];
-        {
-            float g = 1.0f;
-            if (voice == Z_TOM1 || voice == Z_TOM2 || voice == Z_TOM3)
-                g = (float)sp_synth[voice][3] * 0.01f;
-            v_fend[voice] = v_freq[voice]
-                + (r_f1[voice] * r_pitch_mul * v_pmul[voice] - v_freq[voice]) * g;
-        }
+        float g = 1.0f;
+        if (voice == Z_TOM1 || voice == Z_TOM2 || voice == Z_TOM3)
+            g = (float)z_p(voice, 2, 100) * 0.01f; /* TONE → glide amount */
+        v_fend[voice] = v_freq[voice]
+            + (r_f1[voice] * r_pitch_mul * v_pmul[voice] - v_freq[voice]) * g;
+    }
 
-        if (z_engine_v == Z_ENGINE_FM) {
-            /* 2-op FM recipes — distinct character from Membrane/Noise. */
-            switch (voice) {
-            case Z_KICK:
-                v_freq[voice] = 160.0f * r_pitch_mul * v_pmul[voice];
-                v_fend[voice] = 48.0f * r_pitch_mul * v_pmul[voice];
-                v_fm_ratio[voice] = 0.5f;
-                v_fm_idx[voice] = 4.5f;
-                v_click_gain[voice] = (float)sp_synth[voice][3] * 0.006f;
-                v_click_env[voice] = 1.0f;
-                v_click_coeff[voice] = z_expf(-1.0f / (0.0035f * z_sr));
-                break;
-            case Z_TOM1:
-                v_freq[voice] = 110.0f * r_pitch_mul * v_pmul[voice];
-                v_fend[voice] = 78.0f * r_pitch_mul * v_pmul[voice];
-                v_fm_ratio[voice] = 1.0f;
-                v_fm_idx[voice] = 2.8f;
-                break;
-            case Z_TOM2:
-                v_freq[voice] = 92.0f * r_pitch_mul * v_pmul[voice];
-                v_fend[voice] = 64.0f * r_pitch_mul * v_pmul[voice];
-                v_fm_ratio[voice] = 1.0f;
-                v_fm_idx[voice] = 2.6f;
-                break;
-            case Z_TOM3:
-                v_freq[voice] = 74.0f * r_pitch_mul * v_pmul[voice];
-                v_fend[voice] = 52.0f * r_pitch_mul * v_pmul[voice];
-                v_fm_ratio[voice] = 0.75f;
-                v_fm_idx[voice] = 2.4f;
-                break;
-            case Z_SNARE:
-                v_freq[voice] = 210.0f * r_pitch_mul * v_pmul[voice];
-                v_fend[voice] = 175.0f * r_pitch_mul * v_pmul[voice];
-                v_fm_ratio[voice] = 1.41f;
-                v_fm_idx[voice] = 3.2f + 2.0f * (float)sp_synth[voice][3] * 0.01f;
-                v_aux[voice] = 0.35f + 0.55f * (float)sp_synth[voice][5] * 0.01f; /* noise mix */
-                break;
-            case Z_CLOSED_HAT:
-                v_freq[voice] = 420.0f;
-                v_fend[voice] = 420.0f;
-                v_fm_ratio[voice] = 1.483f;
-                v_fm_idx[voice] = 10.0f + 8.0f * (float)sp_synth[voice][2] * 0.01f;
-                break;
-            case Z_OPEN_HAT:
-                v_freq[voice] = 380.0f;
-                v_fend[voice] = 380.0f;
-                v_fm_ratio[voice] = 1.932f;
-                v_fm_idx[voice] = 12.0f + 8.0f * (float)sp_synth[voice][2] * 0.01f;
-                break;
-            case Z_CRASH:
-                v_freq[voice] = 280.0f;
-                v_fend[voice] = 280.0f;
-                v_fm_ratio[voice] = 2.546f;
-                v_fm_idx[voice] = 16.0f + 10.0f * (float)sp_synth[voice][3] * 0.01f;
-                v_aux[voice] = 1.932f; /* 2nd partial ratio */
-                break;
-            case Z_RIDE:
-                v_freq[voice] = 980.0f * v_pmul[voice];
-                v_fend[voice] = v_freq[voice];
-                v_fm_ratio[voice] = 5.94f;
-                v_fm_idx[voice] = 12.0f + 10.0f * (float)sp_synth[voice][2] * 0.01f;
-                v_aux2[voice] = 0.35f * (float)sp_synth[voice][3] * 0.02f; /* stick noise */
-                break;
-            case Z_EXTRA1: /* clap: short FM chirp + noise */
-                v_freq[voice] = 900.0f * v_pmul[voice];
-                v_fend[voice] = 520.0f * v_pmul[voice];
-                v_fm_ratio[voice] = 2.2f;
-                v_fm_idx[voice] = 5.0f;
-                v_aux[voice] = 0.55f + 0.4f * (float)sp_synth[voice][3] * 0.01f;
-                break;
-            default:
-                v_fm_ratio[voice] = 1.0f;
-                v_fm_idx[voice] = 2.0f;
-                break;
-            }
-            return;
-        }
+    /* Start amp + filt + pitch ADSRs (one-shot). */
+    z_adsr_start(voice, Z_DEST_AMP);
+    z_adsr_start(voice, Z_DEST_FILT);
+    z_adsr_start(voice, Z_DEST_PITCH);
 
-        /* Analogue / Tone.js zoomy path */
+    if (z_engine_v == Z_ENGINE_FM) {
         switch (voice) {
         case Z_KICK:
-            v_click_gain[voice] = (float)sp_synth[voice][3] * 0.008f;
+            v_freq[voice] = 160.0f * r_pitch_mul * v_pmul[voice];
+            v_fend[voice] = 48.0f * r_pitch_mul * v_pmul[voice];
+            v_fm_ratio[voice] = z_ratio_of(voice, 6, 0.5f);
+            v_fm_idx[voice] = 1.5f + 6.0f * (float)z_p(voice, 7, 45) * 0.01f;
+            v_fm_fb[voice] = (float)z_p(voice, 9, 0) * 0.004f;
+            v_click_gain[voice] = (float)z_p(voice, 2, 20) * 0.006f;
             v_click_env[voice] = 1.0f;
-            v_click_coeff[voice] = z_expf(-1.0f / (0.004f * z_sr));
+            v_click_coeff[voice] = z_expf(-1.0f / (0.0035f * z_sr));
+            v_aux[voice] = (float)z_p(voice, 4, 10) * 0.004f; /* NOISE */
+            break;
+        case Z_TOM1:
+            v_freq[voice] = 110.0f * r_pitch_mul * v_pmul[voice];
+            v_fend[voice] = 78.0f * r_pitch_mul * v_pmul[voice];
+            v_fm_ratio[voice] = z_ratio_of(voice, 5, 1.0f);
+            v_fm_idx[voice] = 1.0f + 4.0f * (float)z_p(voice, 6, 35) * 0.01f;
+            break;
+        case Z_TOM2:
+            v_freq[voice] = 92.0f * r_pitch_mul * v_pmul[voice];
+            v_fend[voice] = 64.0f * r_pitch_mul * v_pmul[voice];
+            v_fm_ratio[voice] = z_ratio_of(voice, 5, 1.0f);
+            v_fm_idx[voice] = 1.0f + 4.0f * (float)z_p(voice, 6, 32) * 0.01f;
+            break;
+        case Z_TOM3:
+            v_freq[voice] = 74.0f * r_pitch_mul * v_pmul[voice];
+            v_fend[voice] = 52.0f * r_pitch_mul * v_pmul[voice];
+            v_fm_ratio[voice] = z_ratio_of(voice, 5, 0.75f);
+            v_fm_idx[voice] = 1.0f + 3.5f * (float)z_p(voice, 6, 30) * 0.01f;
             break;
         case Z_SNARE:
-            v_aux[voice] = 0.08f + 0.7f * (float)sp_synth[voice][5] * 0.01f;
+            v_freq[voice] = 210.0f * r_pitch_mul * v_pmul[voice];
+            v_fend[voice] = 175.0f * r_pitch_mul * v_pmul[voice];
+            v_fm_ratio[voice] = z_ratio_of(voice, 6, 1.41f);
+            v_fm_idx[voice] = 2.0f + 4.0f * (float)z_p(voice, 7, 40) * 0.01f
+                           + 2.0f * (float)z_p(voice, 2, 100) * 0.01f; /* SNAP */
+            v_aux[voice] = 0.25f + 0.70f * (float)z_p(voice, 5, 70) * 0.01f; /* NOISE */
             break;
-        case Z_CLOSED_HAT: case Z_OPEN_HAT: case Z_CRASH: {
-            float bm = 0.25f + 1.5f * (float)sp_synth[voice][2] * 0.01f;
-            float ca = r_hp[voice] * r_bright / bm;
-            v_hp_coeff[voice] = ca < 0.05f ? 0.05f : ca > 0.95f ? 0.95f : ca;
-            if (voice == Z_CRASH)
-                v_aux[voice] = (float)sp_synth[voice][3] * 0.02f;
+        case Z_CLOSED_HAT:
+            v_freq[voice] = 420.0f;
+            v_fend[voice] = 420.0f;
+            v_fm_ratio[voice] = z_ratio_of(voice, 4, 1.483f);
+            v_fm_idx[voice] = 6.0f + 12.0f * (float)z_p(voice, 5, 70) * 0.01f;
             break;
-        }
+        case Z_OPEN_HAT:
+            v_freq[voice] = 380.0f;
+            v_fend[voice] = 380.0f;
+            v_fm_ratio[voice] = z_ratio_of(voice, 4, 1.932f);
+            v_fm_idx[voice] = 8.0f + 12.0f * (float)z_p(voice, 5, 75) * 0.01f;
+            break;
+        case Z_CRASH:
+            v_freq[voice] = 280.0f;
+            v_fend[voice] = 280.0f;
+            v_fm_ratio[voice] = z_ratio_of(voice, 4, 2.546f);
+            v_fm_idx[voice] = 10.0f + 14.0f * (float)z_p(voice, 5, 80) * 0.01f;
+            v_aux[voice] = 1.5f + 1.5f * (float)z_p(voice, 2, 50) * 0.01f; /* METAL → 2nd partial */
+            break;
         case Z_RIDE:
-            v_aux[voice] = (float)sp_synth[voice][2] * 0.02f;
-            v_aux2[voice] = 0.35f * (float)sp_synth[voice][3] * 0.02f;
+            v_freq[voice] = 980.0f * v_pmul[voice];
+            v_fend[voice] = v_freq[voice];
+            v_fm_ratio[voice] = z_ratio_of(voice, 4, 5.94f);
+            v_fm_idx[voice] = 6.0f + 14.0f * (float)z_p(voice, 5, 55) * 0.01f
+                           + 6.0f * (float)z_p(voice, 1, 50) * 0.01f; /* PING */
+            v_aux2[voice] = 0.35f * (float)z_p(voice, 2, 50) * 0.02f; /* STICK */
+            break;
+        case Z_EXTRA1:
+            v_freq[voice] = 900.0f * v_pmul[voice];
+            v_fend[voice] = 520.0f * v_pmul[voice];
+            v_fm_ratio[voice] = z_ratio_of(voice, 4, 2.2f);
+            v_fm_idx[voice] = 2.0f + 6.0f * (float)z_p(voice, 5, 50) * 0.01f;
+            v_aux[voice] = 0.35f + 0.55f * (float)z_p(voice, 3, 55) * 0.01f; /* NOISE */
             break;
         default:
+            v_fm_ratio[voice] = 1.0f;
+            v_fm_idx[voice] = 2.0f;
             break;
         }
+        return;
+    }
+
+    /* Analogue / Tone.js zoomy path */
+    switch (voice) {
+    case Z_KICK:
+        v_click_gain[voice] = (float)z_p(voice, 2, 20) * 0.008f;
+        v_click_env[voice] = 1.0f;
+        v_click_coeff[voice] = z_expf(-1.0f / (0.004f * z_sr));
+        tone = (float)z_p(voice, 3, 70) * 0.01f;
+        if (tone < 0.15f) tone = 0.15f;
+        v_fend[voice] = v_freq[voice]
+            + (r_f1[voice] * r_pitch_mul * v_pmul[voice] - v_freq[voice]) * tone;
+        v_aux[voice] = (float)z_p(voice, 4, 10) * 0.01f; /* NOISE mix in tick */
+        break;
+    case Z_SNARE:
+        v_aux[voice] = 0.08f + 0.7f * (float)z_p(voice, 5, 70) * 0.01f; /* NOISE */
+        break;
+    case Z_CLOSED_HAT: case Z_OPEN_HAT: case Z_CRASH: {
+        float bm = 0.25f + 1.5f * (float)z_p(voice, 1, 50) * 0.01f; /* BRIGHT */
+        float ca = r_hp[voice] * r_bright / bm;
+        v_hp_coeff[voice] = ca < 0.05f ? 0.05f : ca > 0.95f ? 0.95f : ca;
+        if (voice == Z_CRASH)
+            v_aux[voice] = (float)z_p(voice, 2, 50) * 0.02f; /* METAL */
+        break;
+    }
+    case Z_RIDE:
+        v_aux[voice] = (float)z_p(voice, 1, 50) * 0.02f; /* PING */
+        v_aux2[voice] = 0.35f * (float)z_p(voice, 2, 50) * 0.02f; /* STICK */
+        break;
+    case Z_EXTRA1:
+        /* WAVE uses param 2 in tick */
+        break;
+    default:
+        break;
     }
 }
 
@@ -558,7 +705,7 @@ static float z_ana_tick(int v)
 {
     float s = 0.0f;
     float env = v_env[v];
-    if (env <= 0.0f) return 0.0f;
+    if (v_amp_stage[v] == ST_OFF) return 0.0f;
     switch (v) {
     case Z_KICK: case Z_TOM1: case Z_TOM2: case Z_TOM3: {
         v_freq[v] = v_fend[v] + (v_freq[v] - v_fend[v]) * z_pitch_coeff;
@@ -580,8 +727,8 @@ static float z_ana_tick(int v)
         v_lp_y1[v] += v_aux[v] * (hp - v_lp_y1[v]);
         v_phase[v] += 190.0f * v_pmul[v] / z_sr;
         if (v_phase[v] >= 1.0f) v_phase[v] -= 1.0f;
-        s = v_lp_y1[v] * (1.6f * (float)sp_synth[v][3] * 0.01f)
-          + 0.5f * (float)sp_synth[v][4] * 0.01f * z_sinf(v_phase[v] * 6.2831853f);
+        s = v_lp_y1[v] * (1.6f * (float)sp_synth[v][2] * 0.01f)
+          + 0.5f * (float)sp_synth[v][3] * 0.01f * z_sinf(v_phase[v] * 6.2831853f);
         break;
     }
     case Z_CLOSED_HAT: case Z_OPEN_HAT: case Z_CRASH: {
@@ -615,7 +762,7 @@ static float z_ana_tick(int v)
         break;
     }
     case Z_EXTRA1: {
-        float w = (float)sp_synth[v][3] * 0.01f;
+        float w = (float)sp_synth[v][2] * 0.01f;
         float sq;
         v_phase[v] += 880.0f * v_pmul[v] / z_sr;
         if (v_phase[v] >= 1.0f) v_phase[v] -= 1.0f;
@@ -626,12 +773,27 @@ static float z_ana_tick(int v)
     default:
         break;
     }
-    env *= v_coeff[v];
-    if (env < 0.001f) {
-        env = 0.0f;
-        v_hp_x1[v] = v_hp_y1[v] = v_lp_y1[v] = 0.0f;
+    /* filter dest light hook: blend extra HP noise (no state mutate) */
+    if (v_filt_env[v] > 0.001f && (v == Z_CLOSED_HAT || v == Z_OPEN_HAT
+                                   || v == Z_CRASH || v == Z_SNARE)) {
+        float fe = v_filt_env[v];
+        float x = z_white();
+        float hp = (0.25f + 0.5f * fe) * (x - v_hp_x1[v]);
+        s = s * (0.85f + 0.15f * fe) + hp * 0.2f * fe;
     }
-    v_env[v] = env;
+    /* pitch dest light hook: tiny noise FM — audible, non-compounding */
+    if (v_pitch_env[v] > 0.001f && (v == Z_KICK || v == Z_TOM1 || v == Z_TOM2
+                                    || v == Z_TOM3 || v == Z_EXTRA1)) {
+        s *= (1.0f + 0.08f * v_pitch_env[v] * z_sinf(v_phase[v] * 12.566f));
+    }
+    /* kick noise from EDIT NOISE */
+    if (v == Z_KICK && v_aux[v] > 0.001f)
+        s += z_white() * v_aux[v] * env * 0.35f;
+
+    z_adsr_tick_all(v);
+    env = v_env[v];
+    if (env < 0.001f)
+        v_hp_x1[v] = v_hp_y1[v] = v_lp_y1[v] = 0.0f;
     return s * v_level[v] * env;
 }
 
@@ -642,7 +804,7 @@ static float z_fm_tick(int v)
     float s = 0.0f;
     float env = v_env[v];
     float car_hz, mod, idx, x, hp;
-    if (env <= 0.0f) return 0.0f;
+    if (v_amp_stage[v] == ST_OFF) return 0.0f;
 
     v_freq[v] = v_fend[v] + (v_freq[v] - v_fend[v]) * z_pitch_coeff;
     car_hz = v_freq[v] / z_sr;
@@ -707,12 +869,26 @@ static float z_fm_tick(int v)
         break;
     }
 
-    env *= v_coeff[v];
-    if (env < 0.001f) {
-        env = 0.0f;
-        v_hp_x1[v] = v_hp_y1[v] = v_lp_y1[v] = 0.0f;
+    /* mild feedback from EDIT FB */
+    if (v_fm_fb[v] > 0.0001f)
+        s = s + v_fm_fb[v] * s * s;
+
+    /* pitch dest: brightness shimmer, non-compounding */
+    if (v_pitch_env[v] > 0.001f)
+        s *= (1.0f + 0.10f * v_pitch_env[v] * z_sinf(v_phase[v] * 18.84f));
+    if (v_filt_env[v] > 0.001f && (v == Z_CLOSED_HAT || v == Z_OPEN_HAT
+                                   || v == Z_CRASH || v == Z_SNARE || v == Z_RIDE)) {
+        float fe = v_filt_env[v];
+        x = z_white();
+        hp = (0.2f + 0.55f * fe) * (v_hp_y1[v] + x - v_hp_x1[v]);
+        v_hp_x1[v] = x; v_hp_y1[v] = hp;
+        s = s * (0.75f + 0.25f * fe) + hp * 0.15f * fe;
     }
-    v_env[v] = env;
+
+    z_adsr_tick_all(v);
+    env = v_env[v];
+    if (env < 0.001f)
+        v_hp_x1[v] = v_hp_y1[v] = v_lp_y1[v] = 0.0f;
     return s * v_level[v] * env;
 }
 
@@ -730,7 +906,7 @@ static float z_voice_tick(int v)
         float g = (float)v_choke[v] / 128.0f;
         v_choke[v]--;
         s *= g;
-        if (!v_choke[v]) v_env[v] = 0.0f;
+        if (!v_choke[v]) { v_env[v] = 0.0f; v_amp_stage[v] = ST_OFF; }
     }
     return s;
 }
@@ -781,7 +957,9 @@ void z_silence(void)
 {
     int i;
     for (i = 0; i < Z_NVOICE; i++) {
-        v_env[i] = 0.0f; v_choke[i] = 0;
+        v_env[i] = 0.0f; v_filt_env[i] = 0.0f; v_pitch_env[i] = 0.0f;
+        v_amp_stage[i] = v_filt_stage[i] = v_pitch_stage[i] = ST_OFF;
+        v_choke[i] = 0;
         v_hp_x1[i] = v_hp_y1[i] = v_lp_y1[i] = 0.0f;
     }
 }

@@ -14,13 +14,13 @@ Back up flash with M-Flasher first. Never erase `0x0–0x3FFF`.
 | Control | Action |
 |---|---|
 | PLAY | run / stop |
-| SELECT | BPM (SEQ/LIVE); **param page** while EDIT / ENV |
+| SELECT | BPM (SEQ/LIVE); **EDIT** param page; **ENV** destination amp/filter/pitch |
 | SEQ | LIVE ↔ SEQ (exits EDIT / ENV / LFO) |
 | PRESET | **engine preset**: Drums ANA ↔ Drums FM (more presets later) |
-| ENV | sticky **envelope** page for current voice (DECAY; LED sticky) |
+| ENV | sticky **ADSR** page (shape + K1–4 = A/D/S/R; LED sticky) |
 | LFO | sticky **LFO** page (RATE / DEPTH stubs; LED sticky) |
-| EDIT | sticky **tone** params for current voice (no DECAY; LED sticky) |
-| K1–K4 | SEQ: k / n / rot / swing · EDIT/ENV/LFO: page params |
+| EDIT | sticky **tone / FM** params for current voice (LED sticky) |
+| K1–K4 | SEQ: k / n / rot / swing · EDIT: tone · ENV: A/D/S/R · LFO: rate/depth |
 | GLO | clear current voice pattern |
 | SAVE | store settings |
 | OCT− / OCT+ | when stopped and **n>16**: step page 1 / page 2 |
@@ -35,13 +35,15 @@ Kick · Snare · CH · OH · Tom L · Tom M · Tom H · Crash · Ride · Clap
 
 ## Sound edit
 
-**EDIT** — tone params for the selected voice (LEVEL / PITCH / CLICK / …).
-**DECAY** lives on **ENV**, not EDIT. **SELECT** pages groups of 4. Changing a
-param auditions when stopped; silent while playing (LEVEL/DECAY still reshape
-the sounding note). Press the same button again or SEQ to leave.
+**EDIT** — tone / FM params for the selected voice (LEVEL, PITCH, CLICK/TONE/NOISE/DRIVE,
+RATIO, INDEX, COLOR, FB, …). **SELECT** pages groups of 4. Changing a param auditions when
+stopped; silent while playing (LEVEL still live-applies). Press the same button again or SEQ to leave.
 
-**ENV** — envelope params (DECAY). **LFO** — RATE / DEPTH (stored stubs until
-LFO DSP is wired).
+**ENV** — ADSR shape for the selected destination. K1–K4 = A / D / S / R.
+**SELECT** scrolls **AMP** (wired amp envelope) → **FILTER** → **PITCH** (stored + light hooks).
+Amp is a one-shot A→D→R. ENV knobs reshape while a note is sounding.
+
+**LFO** — RATE / DEPTH (stored stubs until LFO DSP is wired).
 
 ## Sequencer
 
@@ -60,7 +62,7 @@ Presets on the **PRESET** knob (first two):
 - **Drums ANA** — Tone.js / zoomy recipes: MembraneSynth kick/toms, NoiseSynth
   snare/hats, MetalSynth stand-in crash, 2-op FM ride.
 - **Drums FM** — dedicated 2-op FM set (MetalSynth-ish hats/cymbals; FM membrane
-  kicks/toms; FM+noise snare/clap).
+  kicks/toms; FM+noise snare/clap). EDIT exposes RATIO / INDEX / COLOR / FB.
 
 More non-drum engines will land as later presets.
 

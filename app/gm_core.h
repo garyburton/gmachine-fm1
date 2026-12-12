@@ -76,23 +76,26 @@ int  z_lane_current_step(int voice);    /* last fired step in this lane's cycle 
  * sequenced track, black keys retarget which sound it plays). */
 void z_lane_retarget(int from_voice, int to_voice);
 
-#define Z_PARAM_MAX 8
+#define Z_PARAM_MAX 12
 typedef struct {
     const char *name;
     int16_t min, max, def;
-    uint8_t env; /* 1 = envelope group (ENV page; hidden from EDIT) */
 } z_param_def_t;
 int z_param_count(int voice);
 const z_param_def_t *z_param_def(int voice, int i);
 int z_param_get(int voice, int i);
 void z_param_set(int voice, int i, int v);
-/* EDIT shows only non-env params; ENV page shows env params. */
-int z_edit_param_count(int voice);
-int z_edit_param_index(int voice, int slot); /* synth index or -1 */
-int z_env_param_count(int voice);
-int z_env_param_index(int voice, int slot);
 void z_params_snapshot(int16_t synth[Z_NVOICE][Z_PARAM_MAX]);
 void z_params_restore(const int16_t synth[Z_NVOICE][Z_PARAM_MAX]);
+
+/* Per-voice ADSR destinations (ENV page). Amp is audible; filt/pitch stored
+ * + light modulation hooks. Values 0..100 (S = sustain level). */
+enum { Z_DEST_AMP = 0, Z_DEST_FILT = 1, Z_DEST_PITCH = 2, Z_NDEST = 3 };
+enum { Z_ADSR_A = 0, Z_ADSR_D = 1, Z_ADSR_S = 2, Z_ADSR_R = 3, Z_NADSR = 4 };
+int z_adsr_get(int voice, int dest, int which);
+void z_adsr_set(int voice, int dest, int which, int v);
+void z_adsr_snapshot(int16_t out[Z_NVOICE][Z_NDEST][Z_NADSR]);
+void z_adsr_restore(const int16_t in[Z_NVOICE][Z_NDEST][Z_NADSR]);
 
 void z_trigger(int voice, float velocity);
 float z_render_one(void);
