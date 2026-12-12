@@ -550,9 +550,11 @@ static void input(void)
             ui.vel[k] = (uint8_t)vel;
             ui.last_key = (int32_t)k;
             if (bi >= 0 && bi < Z_NVOICE) {
+                /* While playing: silent retarget only — no pad audition. */
                 select_voice(Z_DISPLAY_ORDER[bi]);
                 v = cur_voice();
-                queue_pend(v, (float)vel / 127.0f);
+                if (!z_playing())
+                    queue_pend(v, (float)vel / 127.0f);
             } else {
                 queue_pend(v, (float)vel / 127.0f);
             }
