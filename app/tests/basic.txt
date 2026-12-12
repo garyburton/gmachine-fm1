@@ -140,3 +140,47 @@ expect track 0
 tap SEQ
 wait 30
 expect mode 1
+
+
+# independence: already 2 tracks; Kick on both; separate k
+tap SEQ
+wait 30
+expect mode 0
+expect ntracks 2
+turn ALGO 1
+wait 30
+expect track 1
+tapkey b0
+wait 40
+expect voice 0
+shot indep_live_t2kick.png
+turn ALGO -1
+wait 30
+expect track 0
+expect voice 0
+shot indep_live_bothkick.png
+turn K1 3
+wait 30
+expect k 6
+tap SEQ
+wait 30
+expect mode 1
+shot indep_seq_t1.png
+tap SEQ
+wait 30
+turn ALGO 1
+wait 30
+expect track 1
+expect voice 0
+tap SEQ
+wait 30
+turn K1 3
+wait 30
+expect k 3
+shot indep_seq_t2.png
+tap SEQ
+wait 30
+turn ALGO -1
+wait 30
+expect track 0
+expect k 6

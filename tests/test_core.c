@@ -191,6 +191,33 @@ static void test_two_tracks_same_kind(void)
     expect(z_lane_step_hit(1, 4) == 1, "t1 E(2,8) step4");
 }
 
+/* ANA kick setup must key off kind, not track index — else only track0 thumps. */
+static void test_dual_kick_body(void)
+{
+    float e0 = 0.0f, e1 = 0.0f;
+    int i;
+    z_init(44100.0f, 7u);
+    z_track_set_kind(0, Z_KICK);
+    z_track_set_kind(1, Z_KICK);
+    z_track_reset_sound(0);
+    z_track_reset_sound(1);
+    z_silence();
+    z_trigger(0, 0.9f);
+    for (i = 0; i < 2000; i++) {
+        float s = z_render_one();
+        e0 += s * s;
+    }
+    z_silence();
+    z_trigger(1, 0.9f);
+    for (i = 0; i < 2000; i++) {
+        float s = z_render_one();
+        e1 += s * s;
+    }
+    expect(e0 > 5.0f, "track0 kick has body energy");
+    expect(e1 > 5.0f, "track1 kick has body energy");
+    expect(e1 > e0 * 0.4f && e1 < e0 * 2.5f, "dual kick energy similar");
+}
+
 static void test_determinism(void)
 {
     float a[256], b[256];
@@ -215,6 +242,7 @@ int main(void)
     test_independent_length();
     test_retarget_keeps_pattern();
     test_two_tracks_same_kind();
+    test_dual_kick_body();
     test_determinism();
     if (fails) {
         printf("%d FAIL(S)\n", fails);

@@ -869,8 +869,8 @@ void z_trigger(int voice, float velocity)
         return;
     }
 
-    /* Analogue / Tone.js zoomy path */
-    switch (voice) {
+    /* Analogue / Tone.js zoomy path — branch on drum kind, not track index. */
+    switch (kind) {
     case Z_KICK: {
         int click = z_p(voice, 4, 0); /* CLICK */
         float f1, f0, pd;

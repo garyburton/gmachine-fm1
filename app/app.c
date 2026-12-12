@@ -784,7 +784,7 @@ static void draw_lfo(void)
 
     cv_begin(240, 240, UI_BG);
     cv_text(8, 6, &FONT_B, "LFO", UI_INK);
-    cv_text(234 - text_w(&FONT_XS, voice_say(v)), 10, &FONT_XS, voice_say(v), UI_MUTED);
+    cv_text(234 - text_w(&FONT_XS, voice_say(set.voice)), 10, &FONT_XS, voice_say(set.voice), UI_MUTED);
     if (now < ui.msg_until && ui.msg[0][0]) {
         int32_t x = cv_text(8, 26, &FONT_XS, ui.msg[0], UI_INK);
         if (ui.msg[1][0])
@@ -897,7 +897,7 @@ static void draw_env(void)
     cv_text(8, 6, &FONT_B, "ENV", UI_INK);
     {
         char hdr[28] = "";
-        text_cat(hdr, voice_say(v));
+        text_cat(hdr, voice_say(set.voice));
         text_cat(hdr, " ");
         text_cat(hdr, dest_say(dest));
         cv_text(234 - text_w(&FONT_XS, hdr), 10, &FONT_XS, hdr, UI_MUTED);
@@ -1100,7 +1100,7 @@ static void input(void)
             ui.vel[k] = (uint8_t)vel;
             ui.last_key = (int32_t)k;
             if (bi >= 0 && bi < Z_NVOICE) {
-                /* While playing: silent retarget only — no pad audition. */
+                /* Black key: set this track's drum kind (duplicates OK). */
                 select_voice(Z_DISPLAY_ORDER[bi]);
                 v = cur_voice();
                 if (!z_playing())
@@ -1153,7 +1153,7 @@ static void input(void)
             arm_tracks();
             settings_capture();
             mark_dirty();
-            app_say("CLEAR", voice_say(v));
+            app_say("CLEAR", voice_say(set.voice));
             break;
         case B_EDIT:
             if (ui.panel == PANEL_EDIT) {
@@ -1350,7 +1350,7 @@ static void input(void)
             else
                 bled |= 1u << B_OCTDN;
         }
-        vi = cur_voice();
+        vi = (int)set.voice; /* drum kind, not track index */
         for (bi = 0; bi < Z_NVOICE; bi++) {
             if (Z_DISPLAY_ORDER[bi] == (uint8_t)vi) {
                 vled = 1u << BK[bi];
