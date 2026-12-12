@@ -14,13 +14,13 @@ Back up flash with M-Flasher first. Never erase `0x0–0x3FFF`.
 | Control | Action |
 |---|---|
 | PLAY | run / stop |
-| SELECT | BPM (SEQ/LIVE); **param page** while EDIT |
-| SEQ | LIVE ↔ SEQ (exits EDIT) |
-| ENV | **Analogue** engine (LED sticky) |
-| LFO | **FM** engine (LED sticky) |
-| EDIT | sound-edit screen for current voice (LED sticky) |
-| K1–K4 | SEQ: k / n / rot / swing · EDIT: params 1–4 on the page |
-| PRESET | unused (no longer drives steps) |
+| SELECT | BPM (SEQ/LIVE); **param page** while EDIT / ENV |
+| SEQ | LIVE ↔ SEQ (exits EDIT / ENV / LFO) |
+| PRESET | **engine preset**: Drums ANA ↔ Drums FM (more presets later) |
+| ENV | sticky **envelope** page for current voice (DECAY; LED sticky) |
+| LFO | sticky **LFO** page (RATE / DEPTH stubs; LED sticky) |
+| EDIT | sticky **tone** params for current voice (no DECAY; LED sticky) |
+| K1–K4 | SEQ: k / n / rot / swing · EDIT/ENV/LFO: page params |
 | GLO | clear current voice pattern |
 | SAVE | store settings |
 | OCT− / OCT+ | when stopped and **n>16**: step page 1 / page 2 |
@@ -35,10 +35,13 @@ Kick · Snare · CH · OH · Tom L · Tom M · Tom H · Crash · Ride · Clap
 
 ## Sound edit
 
-Press **EDIT** on the selected voice. Four knobs show one page of params
-(LEVEL / PITCH / DECAY / …). **SELECT** turns pages (groups of 4). Changing a
-param auditions when stopped; silent while playing (LEVEL/DECAY still reshape the sounding note). Press EDIT again or SEQ to
-leave.
+**EDIT** — tone params for the selected voice (LEVEL / PITCH / CLICK / …).
+**DECAY** lives on **ENV**, not EDIT. **SELECT** pages groups of 4. Changing a
+param auditions when stopped; silent while playing (LEVEL/DECAY still reshape
+the sounding note). Press the same button again or SEQ to leave.
+
+**ENV** — envelope params (DECAY). **LFO** — RATE / DEPTH (stored stubs until
+LFO DSP is wired).
 
 ## Sequencer
 
@@ -52,12 +55,14 @@ bright; empty in-range steps dim.
 
 ## Sound
 
-Two engines (ENV / LFO):
+Presets on the **PRESET** knob (first two):
 
-- **Analogue** — Tone.js / zoomy recipes: MembraneSynth kick/toms, NoiseSynth
+- **Drums ANA** — Tone.js / zoomy recipes: MembraneSynth kick/toms, NoiseSynth
   snare/hats, MetalSynth stand-in crash, 2-op FM ride.
-- **FM** — dedicated 2-op FM set (MetalSynth-ish hats/cymbals; FM membrane
+- **Drums FM** — dedicated 2-op FM set (MetalSynth-ish hats/cymbals; FM membrane
   kicks/toms; FM+noise snare/clap).
+
+More non-drum engines will land as later presets.
 
 Chrome ink / playhead: cyan `#67E8F9`; accents pink `#FAB2EB`.
 

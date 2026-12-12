@@ -7,12 +7,32 @@ expect k 4
 expect n 16
 expect voice 0
 expect engine 0
-tap LFO
+turn PRESET 1
 wait 30
 expect engine 1
-tap ENV
+turn PRESET -1
 wait 30
 expect engine 0
+tap ENV
+wait 30
+expect panel 2
+expect decay 100
+turn K1 5
+wait 30
+expect decay 110
+tap ENV
+wait 30
+expect panel 0
+tap LFO
+wait 30
+expect panel 3
+expect lrate 50
+turn K1 3
+wait 30
+expect lrate 53
+tap LFO
+wait 30
+expect panel 0
 tap PLAY
 wait 50
 expect playing 1
@@ -52,7 +72,7 @@ expect n 12
 expect mode 1
 expect page 0
 expect engine 0
-# sound edit: LEVEL on K1, SELECT pages on snare (6 params)
+# sound edit: LEVEL on K1 (DECAY is on ENV, not EDIT)
 tap EDIT
 wait 30
 expect edit 1

@@ -1,33 +1,36 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Gary Burton */
 /* Gmachine: Euclidean drum machine on fm1-base.
- * PLAY run/stop · SELECT BPM (or EDIT param page) · SEQ Euclidean geometry
- * ENV = Analogue · LFO = FM · EDIT = sound params (K1–K4, SELECT pages)
- * Black keys = drum voice · whites = step bank / audition
- * SEQ: K1=k · K2=n · K3=rot · K4=swing · PRESET unused for steps */
+ * PLAY run/stop · SELECT BPM (or EDIT/ENV page) · SEQ Euclidean geometry
+ * PRESET = engine preset (Drums ANA / Drums FM; more later)
+ * ENV / LFO = sticky env / LFO pages for current voice
+ * EDIT = tone params (no DECAY) · Black keys = drum voice */
 #include "fastmath.h"
 #include "gm_core.c"
 #include "euclid.c"
 #include "touch.h"
 
-#define SET_MAGIC 0x474D3033u /* GM03 — engine + black-key voice select */
-enum { ENGINE_ANA = 0, ENGINE_FM = 1 };
+#define SET_MAGIC 0x474D3034u /* GM04 — preset + per-voice LFO stubs */
+enum { ENGINE_ANA = 0, ENGINE_FM = 1, PRESET_N = 2 };
 typedef struct {
     uint32_t magic;
     int16_t bpm;
     int8_t swing;
     int8_t voice;           /* Z_* drum voice for track 1 */
     uint8_t mode;           /* LIVE or SEQ */
-    uint8_t engine;         /* ENGINE_ANA or ENGINE_FM */
+    uint8_t engine;         /* preset index: 0 Drums ANA, 1 Drums FM */
     uint32_t pat[Z_NVOICE];
     uint8_t k[Z_NVOICE], n[Z_NVOICE], rot[Z_NVOICE], euc[Z_NVOICE];
     int16_t params[Z_NVOICE][Z_PARAM_MAX];
+    int16_t lfo_rate[Z_NVOICE];   /* 1..100 — stub until LFO DSP */
+    int16_t lfo_depth[Z_NVOICE];  /* 0..100 */
 } settings_t;
 
 static settings_t set;
 static uint8_t set_dirty;
 
 enum { MODE_LIVE = 0, MODE_SEQ = 1 };
+enum { PANEL_MAIN = 0, PANEL_EDIT = 1, PANEL_ENV = 2, PANEL_LFO = 3 };
 
 /* Strong cyan from Claude UI ref (same shot as pink #FAB2EB).
  * Pale #B8E8F8 collapses to near-white in RGB565 — use saturated cyan. */
@@ -44,8 +47,8 @@ static struct {
     int32_t last_key;
     uint8_t redraw;
     uint8_t step_page;      /* 0 = steps 0–15, 1 = 16–31 (manual when stopped) */
-    uint8_t editing;        /* 1 = sound-edit screen for cur_voice */
-    uint8_t param_page;     /* 4 params per page; SELECT encoder */
+    uint8_t panel;          /* PANEL_* sticky overlay */
+    uint8_t param_page;     /* EDIT / ENV pages of 4; SELECT encoder */
     char msg[2][24];
     uint32_t msg_until;
 } ui;
@@ -94,6 +97,30 @@ static const char *voice_say(int v)
     };
     if (v < 0 || v >= Z_NVOICE) return "?";
     return shortn[v];
+}
+
+static const char *preset_say(int p)
+{
+    if (p == ENGINE_FM) return "DRUMS FM";
+    return "DRUMS ANA";
+}
+
+static void apply_preset(int p)
+{
+    int n = PRESET_N;
+    if (n < 1) n = 1;
+    p = ((p % n) + n) % n;
+    set.engine = (uint8_t)p;
+    z_set_engine(p == ENGINE_FM ? ENGINE_FM : ENGINE_ANA);
+    mark_dirty();
+    app_say(preset_say(p), "");
+}
+
+static void set_panel(uint8_t p)
+{
+    ui.panel = p;
+    ui.param_page = 0;
+    ui.redraw = 1;
 }
 
 static void arm_seq_voice(int v)
@@ -207,6 +234,8 @@ static void settings_defaults(void)
         set.pat[v] = z_pattern()[v];
         for (i = 0; i < Z_PARAM_MAX; i++)
             set.params[v][i] = (int16_t)z_param_get(v, i);
+        set.lfo_rate[v] = 50;
+        set.lfo_depth[v] = 0;
     }
 }
 
@@ -217,7 +246,7 @@ static void settings_apply(void)
     z_set_bpm(set.bpm);
     z_set_swing(set.swing);
     if (set.voice < 0 || set.voice >= Z_NVOICE) set.voice = Z_KICK;
-    if (set.engine > ENGINE_FM) set.engine = ENGINE_ANA;
+    if (set.engine >= PRESET_N) set.engine = ENGINE_ANA;
     z_set_engine(set.engine);
     for (v = 0; v < Z_NVOICE; v++) words[v] = set.pat[v];
     z_pattern_set(words);
@@ -233,6 +262,7 @@ static void settings_apply(void)
 static void settings_load(void)
 {
     settings_t tmp;
+    int v;
     if (plat_store_load(OBJ_SETTINGS, &tmp, sizeof tmp) == (int)sizeof tmp
         && tmp.magic == SET_MAGIC
         && tmp.bpm >= Z_BPM_MIN && tmp.bpm <= Z_BPM_MAX
@@ -240,7 +270,11 @@ static void settings_load(void)
         && tmp.mode <= MODE_SEQ) {
         set = tmp;
         if (set.voice < 0 || set.voice >= Z_NVOICE) set.voice = Z_KICK;
-        if (set.engine > ENGINE_FM) set.engine = ENGINE_ANA;
+        if (set.engine >= PRESET_N) set.engine = ENGINE_ANA;
+        for (v = 0; v < Z_NVOICE; v++) {
+            if (set.lfo_rate[v] < 1 || set.lfo_rate[v] > 100) set.lfo_rate[v] = 50;
+            if (set.lfo_depth[v] < 0 || set.lfo_depth[v] > 100) set.lfo_depth[v] = 0;
+        }
     } else {
         settings_defaults();
     }
@@ -423,11 +457,10 @@ static void draw_euclid_geometry(int n, uint32_t mask, int cur)
     }
 }
 
-static void draw_edit(void)
+static void draw_param_grid(int v, int env_group, const char *title)
 {
     char t[32];
-    int v = cur_voice();
-    int cnt = z_param_count(v);
+    int cnt = env_group ? z_env_param_count(v) : z_edit_param_count(v);
     int pages = (cnt + 3) / 4;
     int j;
     uint32_t now = plat_ms();
@@ -437,10 +470,11 @@ static void draw_edit(void)
     if ((int)ui.param_page >= pages) ui.param_page = (uint8_t)(pages - 1);
 
     cv_begin(240, 240, UI_BG);
-    cv_text(8, 6, &FONT_B, voice_say(v), UI_INK);
+    cv_text(8, 6, &FONT_B, title, UI_INK);
     {
         char hdr[28] = "";
-        text_cat(hdr, set.engine == ENGINE_FM ? "FM " : "ANA ");
+        text_cat(hdr, preset_say(set.engine));
+        text_cat(hdr, " ");
         int_text((int32_t)ui.param_page + 1, t);
         text_cat(hdr, t);
         text_cat(hdr, "/");
@@ -454,13 +488,14 @@ static void draw_edit(void)
             cv_text(x + 6, 26, &FONT_XS, ui.msg[1], UI_PINK);
     }
     for (j = 0; j < 4; j++) {
-        int idx = (int)ui.param_page * 4 + j;
+        int slot = (int)ui.param_page * 4 + j;
+        int idx = env_group ? z_env_param_index(v, slot) : z_edit_param_index(v, slot);
         int32_t x = 6 + (j % 2) * 116;
         int32_t y = 44 + (j / 2) * 90;
         cv_rect(x, y, 112, 82, UI_INK);
         cv_rect(x + 1, y + 1, 110, 80, UI_CARD);
         cv_text(x + 6, y + 62, &FONT_XS, KLAB[j], UI_MUTED);
-        if (idx < cnt) {
+        if (idx >= 0) {
             const z_param_def_t *d = z_param_def(v, idx);
             int val = z_param_get(v, idx);
             int span = d->max - d->min;
@@ -480,6 +515,65 @@ static void draw_edit(void)
     cv_blit(0, 0);
 }
 
+static void draw_lfo(void)
+{
+    char t[32];
+    int v = cur_voice();
+    int j;
+    int vals[2];
+    static const char *const NAMES[2] = { "RATE", "DEPTH" };
+    static const char *const KLAB[4] = { "K1", "K2", "K3", "K4" };
+    uint32_t now = plat_ms();
+
+    vals[0] = set.lfo_rate[v];
+    vals[1] = set.lfo_depth[v];
+
+    cv_begin(240, 240, UI_BG);
+    cv_text(8, 6, &FONT_B, "LFO", UI_INK);
+    cv_text(234 - text_w(&FONT_XS, voice_say(v)), 10, &FONT_XS, voice_say(v), UI_MUTED);
+    if (now < ui.msg_until && ui.msg[0][0]) {
+        int32_t x = cv_text(8, 26, &FONT_XS, ui.msg[0], UI_INK);
+        if (ui.msg[1][0])
+            cv_text(x + 6, 26, &FONT_XS, ui.msg[1], UI_PINK);
+    }
+    for (j = 0; j < 4; j++) {
+        int32_t x = 6 + (j % 2) * 116;
+        int32_t y = 44 + (j / 2) * 90;
+        cv_rect(x, y, 112, 82, UI_INK);
+        cv_rect(x + 1, y + 1, 110, 80, UI_CARD);
+        cv_text(x + 6, y + 62, &FONT_XS, KLAB[j], UI_MUTED);
+        if (j < 2) {
+            int val = vals[j];
+            int32_t bw = (int32_t)val;
+            if (bw < 0) bw = 0;
+            if (bw > 100) bw = 100;
+            cv_text(x + 6, y + 6, &FONT_XS, NAMES[j], UI_MUTED);
+            int_text(val, t);
+            cv_text(x + 106 - text_w(&FONT_B, t), y + 4, &FONT_B, t, UI_INK);
+            cv_rect(x + 6, y + 28, 100, 8, RGB(40, 44, 50));
+            if (bw > 0)
+                cv_rect(x + 6, y + 28, bw, 8, UI_PINK);
+        } else {
+            cv_text(x + 6, y + 6, &FONT_XS, "—", UI_MUTED);
+        }
+    }
+    cv_blit(0, 0);
+}
+
+static void draw_edit(void)
+{
+    char title[24] = "";
+    text_cat(title, voice_say(cur_voice()));
+    draw_param_grid(cur_voice(), 0, title);
+}
+
+static void draw_env(void)
+{
+    char title[24] = "ENV ";
+    text_cat(title, voice_say(cur_voice()));
+    draw_param_grid(cur_voice(), 1, title);
+}
+
 static void draw(void)
 {
     char t[32];
@@ -490,8 +584,16 @@ static void draw(void)
     uint16_t bg = UI_BG, ink = UI_INK;
     uint16_t accent = UI_PINK, muted = UI_MUTED;
 
-    if (ui.editing) {
+    if (ui.panel == PANEL_EDIT) {
         draw_edit();
+        return;
+    }
+    if (ui.panel == PANEL_ENV) {
+        draw_env();
+        return;
+    }
+    if (ui.panel == PANEL_LFO) {
+        draw_lfo();
         return;
     }
 
@@ -530,9 +632,9 @@ static void draw(void)
 
     cv_begin(240, 200, bg);
     cv_text(8, 8, &FONT_B, "LIVE", ink);
-    cv_text(8, 32, &FONT_XS, set.engine == ENGINE_FM ? "Engine FM" : "Engine ANA", muted);
+    cv_text(8, 32, &FONT_XS, preset_say(set.engine), muted);
     cv_text(8, 48, &FONT_XS, voice_say(v), accent);
-    cv_text(8, 64, &FONT_XS, "Black=voice  EDIT=params", muted);
+    cv_text(8, 64, &FONT_XS, "PRESET=engine  ENV/LFO/EDIT", muted);
     {
         char line[40] = "E(";
         int_text(set.k[v], t); text_cat(line, t); text_cat(line, ",");
@@ -647,22 +749,28 @@ static void input(void)
             break;
         }
         case B_SEQ:
-            ui.editing = 0;
+            set_panel(PANEL_MAIN);
             set.mode = set.mode == MODE_LIVE ? MODE_SEQ : MODE_LIVE;
             mark_dirty();
             app_say(set.mode == MODE_SEQ ? "SEQ" : "LIVE", voice_say(cur_voice()));
             break;
         case B_ENV:
-            set.engine = ENGINE_ANA;
-            z_set_engine(ENGINE_ANA);
-            mark_dirty();
-            app_say("ANA", voice_say(cur_voice()));
+            if (ui.panel == PANEL_ENV) {
+                set_panel(PANEL_MAIN);
+                app_say(set.mode == MODE_SEQ ? "SEQ" : "LIVE", voice_say(cur_voice()));
+            } else {
+                set_panel(PANEL_ENV);
+                app_say("ENV", voice_say(cur_voice()));
+            }
             break;
         case B_LFO:
-            set.engine = ENGINE_FM;
-            z_set_engine(ENGINE_FM);
-            mark_dirty();
-            app_say("FM", voice_say(cur_voice()));
+            if (ui.panel == PANEL_LFO) {
+                set_panel(PANEL_MAIN);
+                app_say(set.mode == MODE_SEQ ? "SEQ" : "LIVE", voice_say(cur_voice()));
+            } else {
+                set_panel(PANEL_LFO);
+                app_say("LFO", voice_say(cur_voice()));
+            }
             break;
         case B_GLO:
             z_clear();
@@ -673,17 +781,13 @@ static void input(void)
             app_say("CLEAR", voice_say(v));
             break;
         case B_EDIT:
-            ui.editing = ui.editing ? 0u : 1u;
-            if (ui.editing) {
-                int pages = (z_param_count(cur_voice()) + 3) / 4;
-                if (pages < 1) pages = 1;
-                if ((int)ui.param_page >= pages)
-                    ui.param_page = (uint8_t)(pages - 1);
-                app_say("EDIT", voice_say(cur_voice()));
-            } else {
+            if (ui.panel == PANEL_EDIT) {
+                set_panel(PANEL_MAIN);
                 app_say(set.mode == MODE_SEQ ? "SEQ" : "LIVE", voice_say(cur_voice()));
+            } else {
+                set_panel(PANEL_EDIT);
+                app_say("EDIT", voice_say(cur_voice()));
             }
-            ui.redraw = 1;
             break;
         case B_OCTDN:
             if (set.mode == MODE_SEQ && !z_playing()) {
@@ -717,9 +821,16 @@ static void input(void)
         if ((e = plat_enc((int)k)) == 0) continue;
         ui.redraw = 1;
         v = cur_voice();
-        if (ui.editing) {
+        /* PRESET always selects engine preset (works from any panel). */
+        if ((int)k == EN_PRESET) {
+            apply_preset((int)set.engine + (int)e);
+            continue;
+        }
+        if (ui.panel == PANEL_EDIT || ui.panel == PANEL_ENV) {
+            int env = (ui.panel == PANEL_ENV);
+            int cnt = env ? z_env_param_count(v) : z_edit_param_count(v);
             if ((int)k == EN_SELECT) {
-                int pages = (z_param_count(v) + 3) / 4;
+                int pages = (cnt + 3) / 4;
                 int pg;
                 if (pages < 1) pages = 1;
                 pg = (int)ui.param_page + (int)e;
@@ -730,9 +841,9 @@ static void input(void)
                     app_say("PAGE", t);
                 }
             } else if ((int)k >= EN_K1 && (int)k <= EN_K4) {
-                int slot = (int)k - EN_K1; /* 0..3 */
-                int idx = (int)ui.param_page * 4 + slot;
-                if (idx >= 0 && idx < z_param_count(v)) {
+                int slot = (int)ui.param_page * 4 + ((int)k - EN_K1);
+                int idx = env ? z_env_param_index(v, slot) : z_edit_param_index(v, slot);
+                if (idx >= 0) {
                     const z_param_def_t *d = z_param_def(v, idx);
                     int step = (d->max - d->min > 60) ? 2 : 1;
                     int nv = clampi(z_param_get(v, idx) + (int)e * step, d->min, d->max);
@@ -740,17 +851,31 @@ static void input(void)
                         z_param_set(v, idx, nv);
                         settings_capture();
                         mark_dirty();
-                        /* Audition only when stopped; while playing just reshape. */
                         if (!z_playing())
                             queue_pend(v, 0.9f);
-                        else
-                            ui.redraw = 1;
                         if (!z_playing())
                             app_say(d->name, "");
                     }
                 }
             }
-            /* PRESET / ALGO ignored while editing */
+            continue;
+        }
+        if (ui.panel == PANEL_LFO) {
+            if ((int)k == EN_K1) {
+                int nv = clampi((int)set.lfo_rate[v] + (int)e, 1, 100);
+                if (nv != set.lfo_rate[v]) {
+                    set.lfo_rate[v] = (int16_t)nv;
+                    mark_dirty();
+                    if (!z_playing()) app_say("RATE", "");
+                }
+            } else if ((int)k == EN_K2) {
+                int nv = clampi((int)set.lfo_depth[v] + (int)e, 0, 100);
+                if (nv != set.lfo_depth[v]) {
+                    set.lfo_depth[v] = (int16_t)nv;
+                    mark_dirty();
+                    if (!z_playing()) app_say("DEPTH", "");
+                }
+            }
             continue;
         }
         switch ((int)k) {
@@ -761,9 +886,6 @@ static void input(void)
         }
         case EN_ALGO:
             app_say("TRACK", "1");
-            break;
-        case EN_PRESET:
-            /* No longer drives Euclid steps — reserved. */
             break;
         case EN_K1: {
             int n = set.n[v] ? set.n[v] : 16;
@@ -811,11 +933,11 @@ static void input(void)
         uint32_t bled = btn | (set_dirty ? 1u << B_SAVE : 0u);
         uint32_t hit = 0, empty = 0, kled, dkeys, vled = 0;
         int vi, bi;
-        if (set.engine == ENGINE_FM)
-            bled |= 1u << B_LFO;
-        else
+        if (ui.panel == PANEL_ENV)
             bled |= 1u << B_ENV;
-        if (ui.editing)
+        else if (ui.panel == PANEL_LFO)
+            bled |= 1u << B_LFO;
+        if (ui.panel == PANEL_EDIT)
             bled |= 1u << B_EDIT;
         if (set.mode == MODE_SEQ && (set.n[cur_voice()] ? set.n[cur_voice()] : 16) > 16) {
             if (step_page_now() == 1)
@@ -870,11 +992,20 @@ int app_expect(const char *what, int *got)
     if (!strcmp(what, "rot")) { *got = set.rot[v]; return 1; }
     if (!strcmp(what, "step")) { *got = z_lane_current_step(v); return 1; }
     if (!strcmp(what, "page")) { *got = step_page_now(); return 1; }
-    if (!strcmp(what, "edit")) { *got = ui.editing; return 1; }
+    if (!strcmp(what, "edit")) { *got = (ui.panel == PANEL_EDIT); return 1; }
+    if (!strcmp(what, "panel")) { *got = ui.panel; return 1; }
     if (!strcmp(what, "ppage")) { *got = ui.param_page; return 1; }
+    if (!strcmp(what, "decay")) {
+        int idx = z_env_param_index(v, 0);
+        *got = (idx >= 0) ? z_param_get(v, idx) : 0;
+        return 1;
+    }
+    if (!strcmp(what, "lrate")) { *got = set.lfo_rate[v]; return 1; }
+    if (!strcmp(what, "ldepth")) { *got = set.lfo_depth[v]; return 1; }
     if (!strcmp(what, "p0")) {
-        int idx = (int)ui.param_page * 4;
-        *got = (idx < z_param_count(v)) ? z_param_get(v, idx) : 0;
+        int slot = (int)ui.param_page * 4;
+        int idx = z_edit_param_index(v, slot);
+        *got = (idx >= 0) ? z_param_get(v, idx) : 0;
         return 1;
     }
     return 0;

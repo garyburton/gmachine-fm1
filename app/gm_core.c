@@ -73,16 +73,17 @@ static float v_fm_idx[Z_NVOICE];          /* 2-op FM modulation index */
 static float v_fm_ratio[Z_NVOICE];        /* modulator / carrier */
 
 static const z_param_def_t SYNTH_PARAMS[Z_NVOICE][Z_PARAM_MAX] = {
-    /*KICK*/   {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"DECAY",10,250,100},{"CLICK",0,100,0}},
-    /*TOM1*/   {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"DECAY",10,250,100},{"TONE",0,100,100}},
-    /*SNARE*/  {{"LEVEL",0,150,100},{"DECAY",10,250,100},{"PITCH",-12,12,0},{"SNAP",0,100,100},{"BODY",0,100,100},{"BRIGHT",0,100,60}},
-    /*TOM2*/   {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"DECAY",10,250,100},{"TONE",0,100,100}},
-    /*CHAT*/   {{"LEVEL",0,150,100},{"DECAY",10,250,100},{"BRIGHT",0,100,50}},
-    /*TOM3*/   {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"DECAY",10,250,100},{"TONE",0,100,100}},
-    /*OHAT*/   {{"LEVEL",0,150,100},{"DECAY",10,250,100},{"BRIGHT",0,100,50}},
-    /*CRASH*/  {{"LEVEL",0,150,100},{"DECAY",10,250,100},{"BRIGHT",0,100,50},{"METAL",0,100,50}},
-    /*EXTRA*/  {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"DECAY",10,250,100},{"WAVE",0,100,100}},
-    /*RIDE*/   {{"LEVEL",0,150,100},{"DECAY",10,250,100},{"PING",0,100,50},{"STICK",0,100,50}},
+    /* name, min, max, def, env */
+    /*KICK*/   {{"LEVEL",0,150,100,0},{"PITCH",-12,12,0,0},{"DECAY",10,250,100,1},{"CLICK",0,100,0,0}},
+    /*TOM1*/   {{"LEVEL",0,150,100,0},{"PITCH",-12,12,0,0},{"DECAY",10,250,100,1},{"TONE",0,100,100,0}},
+    /*SNARE*/  {{"LEVEL",0,150,100,0},{"DECAY",10,250,100,1},{"PITCH",-12,12,0,0},{"SNAP",0,100,100,0},{"BODY",0,100,100,0},{"BRIGHT",0,100,60,0}},
+    /*TOM2*/   {{"LEVEL",0,150,100,0},{"PITCH",-12,12,0,0},{"DECAY",10,250,100,1},{"TONE",0,100,100,0}},
+    /*CHAT*/   {{"LEVEL",0,150,100,0},{"DECAY",10,250,100,1},{"BRIGHT",0,100,50,0}},
+    /*TOM3*/   {{"LEVEL",0,150,100,0},{"PITCH",-12,12,0,0},{"DECAY",10,250,100,1},{"TONE",0,100,100,0}},
+    /*OHAT*/   {{"LEVEL",0,150,100,0},{"DECAY",10,250,100,1},{"BRIGHT",0,100,50,0}},
+    /*CRASH*/  {{"LEVEL",0,150,100,0},{"DECAY",10,250,100,1},{"BRIGHT",0,100,50,0},{"METAL",0,100,50,0}},
+    /*EXTRA*/  {{"LEVEL",0,150,100,0},{"PITCH",-12,12,0,0},{"DECAY",10,250,100,1},{"WAVE",0,100,100,0}},
+    /*RIDE*/   {{"LEVEL",0,150,100,0},{"DECAY",10,250,100,1},{"PING",0,100,50,0},{"STICK",0,100,50,0}},
 };
 static const uint8_t SYNTH_PARAM_COUNT[Z_NVOICE] = {4, 4, 6, 4, 3, 4, 3, 4, 4, 4};
 static int16_t sp_synth[Z_NVOICE][Z_PARAM_MAX];
@@ -319,6 +320,36 @@ int z_param_count(int voice)
     if (voice < 0 || voice >= Z_NVOICE) return 0;
     return SYNTH_PARAM_COUNT[voice];
 }
+
+static int z_count_group(int voice, int want_env)
+{
+    int i, n = 0, c;
+    if (voice < 0 || voice >= Z_NVOICE) return 0;
+    c = SYNTH_PARAM_COUNT[voice];
+    for (i = 0; i < c; i++)
+        if ((SYNTH_PARAMS[voice][i].env != 0) == (want_env != 0)) n++;
+    return n;
+}
+
+static int z_map_group(int voice, int slot, int want_env)
+{
+    int i, n = 0, c;
+    if (voice < 0 || voice >= Z_NVOICE || slot < 0) return -1;
+    c = SYNTH_PARAM_COUNT[voice];
+    for (i = 0; i < c; i++) {
+        if ((SYNTH_PARAMS[voice][i].env != 0) == (want_env != 0)) {
+            if (n == slot) return i;
+            n++;
+        }
+    }
+    return -1;
+}
+
+int z_edit_param_count(int voice) { return z_count_group(voice, 0); }
+int z_edit_param_index(int voice, int slot) { return z_map_group(voice, slot, 0); }
+int z_env_param_count(int voice) { return z_count_group(voice, 1); }
+int z_env_param_index(int voice, int slot) { return z_map_group(voice, slot, 1); }
+
 const z_param_def_t *z_param_def(int voice, int i)
 {
     if (voice < 0 || voice >= Z_NVOICE || i < 0 || i >= SYNTH_PARAM_COUNT[voice]) return 0;

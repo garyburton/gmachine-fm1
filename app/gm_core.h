@@ -80,11 +80,17 @@ void z_lane_retarget(int from_voice, int to_voice);
 typedef struct {
     const char *name;
     int16_t min, max, def;
+    uint8_t env; /* 1 = envelope group (ENV page; hidden from EDIT) */
 } z_param_def_t;
 int z_param_count(int voice);
 const z_param_def_t *z_param_def(int voice, int i);
 int z_param_get(int voice, int i);
 void z_param_set(int voice, int i, int v);
+/* EDIT shows only non-env params; ENV page shows env params. */
+int z_edit_param_count(int voice);
+int z_edit_param_index(int voice, int slot); /* synth index or -1 */
+int z_env_param_count(int voice);
+int z_env_param_index(int voice, int slot);
 void z_params_snapshot(int16_t synth[Z_NVOICE][Z_PARAM_MAX]);
 void z_params_restore(const int16_t synth[Z_NVOICE][Z_PARAM_MAX]);
 
