@@ -740,9 +740,13 @@ static void input(void)
                         z_param_set(v, idx, nv);
                         settings_capture();
                         mark_dirty();
+                        /* Audition only when stopped; while playing just reshape. */
                         if (!z_playing())
                             queue_pend(v, 0.9f);
-                        app_say(d->name, "");
+                        else
+                            ui.redraw = 1;
+                        if (!z_playing())
+                            app_say(d->name, "");
                     }
                 }
             }

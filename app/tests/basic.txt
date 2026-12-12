@@ -63,6 +63,24 @@ expect p0 110
 tap EDIT
 wait 30
 expect edit 0
+# param knobs while playing: no audition, values still move
+tap EDIT
+wait 30
+expect edit 1
+expect p0 110
+tap PLAY
+wait 50
+expect playing 1
+turn K1 5
+wait 30
+expect p0 120
+expect playing 1
+tap PLAY
+wait 50
+expect playing 0
+tap EDIT
+wait 30
+expect edit 0
 wav kick.wav
 tap PLAY
 wait 400

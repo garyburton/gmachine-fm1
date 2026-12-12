@@ -52,6 +52,7 @@ static float v_phase2[Z_NVOICE];
 static float v_freq[Z_NVOICE];
 static float v_env[Z_NVOICE];
 static float v_level[Z_NVOICE];
+static float v_vel[Z_NVOICE];           /* last trigger velocity — live LEVEL apply */
 static float v_hp_x1[Z_NVOICE], v_hp_y1[Z_NVOICE];
 static float v_lp_y1[Z_NVOICE];
 static float r_gain[Z_NVOICE];
@@ -146,6 +147,7 @@ void z_init(float sample_rate_hz, uint32_t seed)
         z_lanes[v].euclidean = 1; z_lanes[v].seq_on = 0;
         z_lane_pos[v] = 0; z_lane_disp[v] = -1;
         v_phase[v] = v_phase2[v] = v_freq[v] = v_env[v] = v_level[v] = 0.0f;
+        v_vel[v] = 0.0f;
         v_hp_x1[v] = v_hp_y1[v] = v_lp_y1[v] = 0.0f;
         v_choke[v] = 0; v_pmul[v] = 1.0f; v_fend[v] = 0.0f;
         v_aux[v] = v_aux2[v] = 0.0f; v_hp_coeff[v] = 0.0f;
@@ -330,11 +332,25 @@ int z_param_get(int voice, int i)
 void z_param_set(int voice, int i, int v)
 {
     const z_param_def_t *d;
+    int di;
     if (voice < 0 || voice >= Z_NVOICE || i < 0 || i >= SYNTH_PARAM_COUNT[voice]) return;
     d = &SYNTH_PARAMS[voice][i];
     if (v < d->min) v = d->min;
     if (v > d->max) v = d->max;
     sp_synth[voice][i] = (int16_t)v;
+    /* Live-apply while the voice is still sounding — no audition click. */
+    if (v_env[voice] <= 0.0001f) return;
+    if (i == 0) { /* LEVEL */
+        v_level[voice] = v_vel[voice] * r_gain[voice] * (float)v * 0.01f;
+        return;
+    }
+    di = (voice == Z_SNARE || voice == Z_CLOSED_HAT || voice == Z_OPEN_HAT
+          || voice == Z_CRASH || voice == Z_RIDE) ? 1 : 2;
+    if (i == di) { /* DECAY */
+        float dmul = (float)v * 0.01f;
+        if (dmul < 0.02f) dmul = 0.02f;
+        v_coeff[voice] = z_expf(-1.0f / (r_tau[voice] * r_decay_mul * dmul * z_sr));
+    }
 }
 void z_params_snapshot(int16_t synth[Z_NVOICE][Z_PARAM_MAX])
 {
@@ -383,6 +399,7 @@ void z_trigger(int voice, float velocity)
             semi = sp_synth[voice][1];
         if (dmul < 0.02f) dmul = 0.02f;
         v_pmul[voice] = semi ? z_exp2f((float)semi / 12.0f) : 1.0f;
+        v_vel[voice] = velocity;
         v_level[voice] = velocity * r_gain[voice] * (float)sp_synth[voice][0] * 0.01f;
         v_coeff[voice] = z_expf(-1.0f / (r_tau[voice] * r_decay_mul * dmul * z_sr));
         v_freq[voice] = r_f0[voice] * r_pitch_mul * v_pmul[voice];

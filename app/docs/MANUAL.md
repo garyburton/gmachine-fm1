@@ -37,7 +37,7 @@ Kick · Snare · CH · OH · Tom L · Tom M · Tom H · Crash · Ride · Clap
 
 Press **EDIT** on the selected voice. Four knobs show one page of params
 (LEVEL / PITCH / DECAY / …). **SELECT** turns pages (groups of 4). Changing a
-param auditions when stopped; silent while playing. Press EDIT again or SEQ to
+param auditions when stopped; silent while playing (LEVEL/DECAY still reshape the sounding note). Press EDIT again or SEQ to
 leave.
 
 ## Sequencer
