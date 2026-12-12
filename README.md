@@ -8,8 +8,9 @@ Euclidean drum machine for the **M-VAVE FM-1**, built on
 [zoomy-fm1](https://github.com/garyburton/zoomy-fm1) — **no samples or kits**)
 plus a per-voice Euclidean sequencer `E(k,n)` with rotation and swing.
 
-> **Status:** host core tests pass. Device / web builds need the JieLi
-> toolchain (`base/tools/setup_toolchain.sh`) and Emscripten for `--web`.
+> **Status:** host tests + device `0.1.0` package + web emu built.
+> Live site: <https://garyburton.github.io/gmachine-fm1/>
+> (emu: <https://garyburton.github.io/gmachine-fm1/emu/>).
 > **Not flashed to hardware yet.** Before any install: full flash backup
 > with M-Flasher; never erase `0x0–0x3FFF`.
 
