@@ -14,15 +14,13 @@ Back up flash with M-Flasher first. Never erase `0x0–0x3FFF`.
 | Control | Action |
 |---|---|
 | PLAY | run / stop |
-| SELECT | BPM |
-| SEQ | LIVE ↔ SEQ (Euclidean geometry) |
+| SELECT | BPM (SEQ/LIVE); **param page** while EDIT |
+| SEQ | LIVE ↔ SEQ (exits EDIT) |
 | ENV | **Analogue** engine (LED sticky) |
 | LFO | **FM** engine (LED sticky) |
-| K1 | pulses **k** |
-| K2 | length / total steps **n** (1–32) |
-| K3 | rotation |
-| K4 | swing |
-| EDIT | reset current voice to E(4,16) |
+| EDIT | sound-edit screen for current voice (LED sticky) |
+| K1–K4 | SEQ: k / n / rot / swing · EDIT: params 1–4 on the page |
+| PRESET | unused (no longer drives steps) |
 | GLO | clear current voice pattern |
 | SAVE | store settings |
 | OCT− / OCT+ | when stopped and **n>16**: step page 1 / page 2 |
@@ -34,6 +32,13 @@ Back up flash with M-Flasher first. Never erase `0x0–0x3FFF`.
 
 Kick · Snare · CH · OH · Tom L · Tom M · Tom H · Crash · Ride · Clap  
 (11th black unused)
+
+## Sound edit
+
+Press **EDIT** on the selected voice. Four knobs show one page of params
+(LEVEL / PITCH / DECAY / …). **SELECT** turns pages (groups of 4). Changing a
+param auditions when stopped; silent while playing. Press EDIT again or SEQ to
+leave.
 
 ## Sequencer
 
@@ -53,5 +58,7 @@ Two engines (ENV / LFO):
   snare/hats, MetalSynth stand-in crash, 2-op FM ride.
 - **FM** — dedicated 2-op FM set (MetalSynth-ish hats/cymbals; FM membrane
   kicks/toms; FM+noise snare/clap).
+
+Chrome ink / playhead: light blue `#B8E8F8`; accents pink `#FAB2EB`.
 
 No samples. Voices: kick, snare, hats, toms, crash, ride, clap.

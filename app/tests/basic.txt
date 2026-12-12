@@ -52,6 +52,17 @@ expect n 12
 expect mode 1
 expect page 0
 expect engine 0
+# sound edit: LEVEL on K1, SELECT pages on snare (6 params)
+tap EDIT
+wait 30
+expect edit 1
+expect p0 100
+turn K1 5
+wait 30
+expect p0 110
+tap EDIT
+wait 30
+expect edit 0
 wav kick.wav
 tap PLAY
 wait 400

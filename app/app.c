@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Gary Burton */
 /* Gmachine: Euclidean drum machine on fm1-base.
- * PLAY run/stop · SELECT BPM · SEQ Euclidean geometry (track 1)
- * ENV = Analogue engine · LFO = FM engine (LEDs sticky)
- * Black keys = drum voice (Kick…Ride), sticky LED · whites = step bank / audition
- * K1 = pulses (k) · K2 = length n · K3 = rotation · K4 = swing */
+ * PLAY run/stop · SELECT BPM (or EDIT param page) · SEQ Euclidean geometry
+ * ENV = Analogue · LFO = FM · EDIT = sound params (K1–K4, SELECT pages)
+ * Black keys = drum voice · whites = step bank / audition
+ * SEQ: K1=k · K2=n · K3=rot · K4=swing · PRESET unused for steps */
 #include "fastmath.h"
 #include "gm_core.c"
 #include "euclid.c"
@@ -29,12 +29,22 @@ static uint8_t set_dirty;
 
 enum { MODE_LIVE = 0, MODE_SEQ = 1 };
 
+/* Light blue from Claude UI ref (same shot as pink #FAB2EB). */
+#define UI_INK   RGB(184, 232, 248)  /* #B8E8F8 — was white */
+#define UI_PLAY  RGB(200, 240, 255)  /* playhead */
+#define UI_PINK  RGB(250, 178, 235)  /* #FAB2EB accent */
+#define UI_MUTED RGB(136, 136, 136)
+#define UI_BG    RGB(10, 10, 10)
+#define UI_CARD  RGB(28, 30, 34)
+
 static struct {
     uint32_t keys, btn;
     uint8_t vel[NKEYS];
     int32_t last_key;
     uint8_t redraw;
     uint8_t step_page;      /* 0 = steps 0–15, 1 = 16–31 (manual when stopped) */
+    uint8_t editing;        /* 1 = sound-edit screen for cur_voice */
+    uint8_t param_page;     /* 4 params per page; SELECT encoder */
     char msg[2][24];
     uint32_t msg_until;
 } ui;
@@ -118,6 +128,7 @@ static void select_voice(int v)
     }
     settings_capture();
     mark_dirty();
+    ui.param_page = 0;
     app_say(set.engine == ENGINE_FM ? "FM" : "ANA", voice_say(v));
 }
 
@@ -354,9 +365,9 @@ static void draw_euclid_geometry(int n, uint32_t mask, int cur)
 {
     int i, prev = -1, first = -1;
     int32_t x0, y0, x1, y1;
-    /* Pink accent (from Gary's ref ~#FAB2EB); playhead lighter. */
-    uint16_t ring = RGB(50, 45, 55), hit = RGB(250, 178, 235), idle = RGB(70, 65, 75);
-    uint16_t play = RGB(255, 230, 250), poly = RGB(250, 178, 235);
+    /* Pink accent #FAB2EB; playhead / chrome use light blue #B8E8F8. */
+    uint16_t ring = RGB(50, 45, 55), hit = UI_PINK, idle = RGB(70, 65, 75);
+    uint16_t play = UI_PLAY, poly = UI_PINK;
     uint16_t startc = RGB(255, 150, 220);
 
     /* faint ring */
@@ -411,6 +422,63 @@ static void draw_euclid_geometry(int n, uint32_t mask, int cur)
     }
 }
 
+static void draw_edit(void)
+{
+    char t[32];
+    int v = cur_voice();
+    int cnt = z_param_count(v);
+    int pages = (cnt + 3) / 4;
+    int j;
+    uint32_t now = plat_ms();
+    static const char *const KLAB[4] = { "K1", "K2", "K3", "K4" };
+
+    if (pages < 1) pages = 1;
+    if ((int)ui.param_page >= pages) ui.param_page = (uint8_t)(pages - 1);
+
+    cv_begin(240, 240, UI_BG);
+    cv_text(8, 6, &FONT_B, voice_say(v), UI_INK);
+    {
+        char hdr[28] = "";
+        text_cat(hdr, set.engine == ENGINE_FM ? "FM " : "ANA ");
+        int_text((int32_t)ui.param_page + 1, t);
+        text_cat(hdr, t);
+        text_cat(hdr, "/");
+        int_text(pages, t);
+        text_cat(hdr, t);
+        cv_text(234 - text_w(&FONT_XS, hdr), 10, &FONT_XS, hdr, UI_MUTED);
+    }
+    if (now < ui.msg_until && ui.msg[0][0]) {
+        int32_t x = cv_text(8, 26, &FONT_XS, ui.msg[0], UI_INK);
+        if (ui.msg[1][0])
+            cv_text(x + 6, 26, &FONT_XS, ui.msg[1], UI_PINK);
+    }
+    for (j = 0; j < 4; j++) {
+        int idx = (int)ui.param_page * 4 + j;
+        int32_t x = 6 + (j % 2) * 116;
+        int32_t y = 44 + (j / 2) * 90;
+        cv_rect(x, y, 112, 82, UI_INK);
+        cv_rect(x + 1, y + 1, 110, 80, UI_CARD);
+        cv_text(x + 6, y + 62, &FONT_XS, KLAB[j], UI_MUTED);
+        if (idx < cnt) {
+            const z_param_def_t *d = z_param_def(v, idx);
+            int val = z_param_get(v, idx);
+            int span = d->max - d->min;
+            int32_t bw = span > 0 ? (int32_t)(100 * (val - d->min) / span) : 0;
+            if (bw < 0) bw = 0;
+            if (bw > 100) bw = 100;
+            cv_text(x + 6, y + 6, &FONT_XS, d->name, UI_MUTED);
+            int_text(val, t);
+            cv_text(x + 106 - text_w(&FONT_B, t), y + 4, &FONT_B, t, UI_INK);
+            cv_rect(x + 6, y + 28, 100, 8, RGB(40, 44, 50));
+            if (bw > 0)
+                cv_rect(x + 6, y + 28, bw, 8, UI_PINK);
+        } else {
+            cv_text(x + 6, y + 6, &FONT_XS, "—", UI_MUTED);
+        }
+    }
+    cv_blit(0, 0);
+}
+
 static void draw(void)
 {
     char t[32];
@@ -418,8 +486,13 @@ static void draw(void)
     int n = set.n[v] ? set.n[v] : 16;
     uint32_t now = plat_ms();
     uint32_t mask = z_lane_mask(v);
-    uint16_t bg = RGB(10, 10, 10), ink = RGB(230, 230, 230);
-    uint16_t accent = RGB(250, 178, 235), muted = RGB(136, 136, 136);
+    uint16_t bg = UI_BG, ink = UI_INK;
+    uint16_t accent = UI_PINK, muted = UI_MUTED;
+
+    if (ui.editing) {
+        draw_edit();
+        return;
+    }
 
     if (set.mode == MODE_SEQ) {
         /* Full-screen geometry; track # top-right, length bottom-right. */
@@ -451,14 +524,14 @@ static void draw(void)
     int_text(z_bpm(), t);
     cv_text(8, 24, &FONT_XS, t, accent);
     cv_text(40, 24, &FONT_XS, "BPM", muted);
-    cv_text(80, 24, &FONT_XS, "LIVE", RGB(180, 220, 255));
+    cv_text(80, 24, &FONT_XS, "LIVE", ink);
     cv_blit(0, 0);
 
     cv_begin(240, 200, bg);
     cv_text(8, 8, &FONT_B, "LIVE", ink);
     cv_text(8, 32, &FONT_XS, set.engine == ENGINE_FM ? "Engine FM" : "Engine ANA", muted);
     cv_text(8, 48, &FONT_XS, voice_say(v), accent);
-    cv_text(8, 64, &FONT_XS, "Black=voice  ENV/LFO=eng", muted);
+    cv_text(8, 64, &FONT_XS, "Black=voice  EDIT=params", muted);
     {
         char line[40] = "E(";
         int_text(set.k[v], t); text_cat(line, t); text_cat(line, ",");
@@ -573,6 +646,7 @@ static void input(void)
             break;
         }
         case B_SEQ:
+            ui.editing = 0;
             set.mode = set.mode == MODE_LIVE ? MODE_SEQ : MODE_LIVE;
             mark_dirty();
             app_say(set.mode == MODE_SEQ ? "SEQ" : "LIVE", voice_say(cur_voice()));
@@ -598,11 +672,17 @@ static void input(void)
             app_say("CLEAR", voice_say(v));
             break;
         case B_EDIT:
-            set.k[v] = 4; set.n[v] = 16; set.rot[v] = 0;
-            apply_track_euclid();
-            step_page_clamp();
-            mark_dirty();
-            app_say("E(4,16)", voice_say(v));
+            ui.editing = ui.editing ? 0u : 1u;
+            if (ui.editing) {
+                int pages = (z_param_count(cur_voice()) + 3) / 4;
+                if (pages < 1) pages = 1;
+                if ((int)ui.param_page >= pages)
+                    ui.param_page = (uint8_t)(pages - 1);
+                app_say("EDIT", voice_say(cur_voice()));
+            } else {
+                app_say(set.mode == MODE_SEQ ? "SEQ" : "LIVE", voice_say(cur_voice()));
+            }
+            ui.redraw = 1;
             break;
         case B_OCTDN:
             if (set.mode == MODE_SEQ && !z_playing()) {
@@ -636,6 +716,38 @@ static void input(void)
         if ((e = plat_enc((int)k)) == 0) continue;
         ui.redraw = 1;
         v = cur_voice();
+        if (ui.editing) {
+            if ((int)k == EN_SELECT) {
+                int pages = (z_param_count(v) + 3) / 4;
+                int pg;
+                if (pages < 1) pages = 1;
+                pg = (int)ui.param_page + (int)e;
+                ui.param_page = (uint8_t)(((pg % pages) + pages) % pages);
+                {
+                    char t[8];
+                    int_text((int32_t)ui.param_page + 1, t);
+                    app_say("PAGE", t);
+                }
+            } else if ((int)k >= EN_K1 && (int)k <= EN_K4) {
+                int slot = (int)k - EN_K1; /* 0..3 */
+                int idx = (int)ui.param_page * 4 + slot;
+                if (idx >= 0 && idx < z_param_count(v)) {
+                    const z_param_def_t *d = z_param_def(v, idx);
+                    int step = (d->max - d->min > 60) ? 2 : 1;
+                    int nv = clampi(z_param_get(v, idx) + (int)e * step, d->min, d->max);
+                    if (nv != z_param_get(v, idx)) {
+                        z_param_set(v, idx, nv);
+                        settings_capture();
+                        mark_dirty();
+                        if (!z_playing())
+                            queue_pend(v, 0.9f);
+                        app_say(d->name, "");
+                    }
+                }
+            }
+            /* PRESET / ALGO ignored while editing */
+            continue;
+        }
         switch ((int)k) {
         case EN_SELECT: {
             int bpm = clampi(z_bpm() + (int)e, Z_BPM_MIN, Z_BPM_MAX);
@@ -646,6 +758,8 @@ static void input(void)
             app_say("TRACK", "1");
             break;
         case EN_PRESET:
+            /* No longer drives Euclid steps — reserved. */
+            break;
         case EN_K1: {
             int n = set.n[v] ? set.n[v] : 16;
             int kk = clampi((int)set.k[v] + (int)e, 0, n);
@@ -696,6 +810,8 @@ static void input(void)
             bled |= 1u << B_LFO;
         else
             bled |= 1u << B_ENV;
+        if (ui.editing)
+            bled |= 1u << B_EDIT;
         if (set.mode == MODE_SEQ && (set.n[cur_voice()] ? set.n[cur_voice()] : 16) > 16) {
             if (step_page_now() == 1)
                 bled |= 1u << B_OCTUP;
@@ -749,5 +865,12 @@ int app_expect(const char *what, int *got)
     if (!strcmp(what, "rot")) { *got = set.rot[v]; return 1; }
     if (!strcmp(what, "step")) { *got = z_lane_current_step(v); return 1; }
     if (!strcmp(what, "page")) { *got = step_page_now(); return 1; }
+    if (!strcmp(what, "edit")) { *got = ui.editing; return 1; }
+    if (!strcmp(what, "ppage")) { *got = ui.param_page; return 1; }
+    if (!strcmp(what, "p0")) {
+        int idx = (int)ui.param_page * 4;
+        *got = (idx < z_param_count(v)) ? z_param_get(v, idx) : 0;
+        return 1;
+    }
     return 0;
 }
