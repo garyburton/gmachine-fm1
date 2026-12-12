@@ -12,12 +12,16 @@
 #define z_expf expf
 #define z_exp2f exp2f
 #define z_fabsf fabsf
+#define z_logf logf
+#define z_powf powf
 #else
 #include "fastmath.h"
 #define z_sinf fm_sinf
 #define z_expf fm_expf
 #define z_exp2f fm_exp2f
 #define z_fabsf fm_fabsf
+#define z_logf fm_logf
+#define z_powf fm_powf
 #endif
 
 const char *const Z_VOICE_NAMES[Z_NVOICE] = {
@@ -66,8 +70,11 @@ static float v_fend[Z_NVOICE];
 static float v_aux[Z_NVOICE], v_aux2[Z_NVOICE];
 static float v_hp_coeff[Z_NVOICE];
 static float v_click_env[Z_NVOICE], v_click_gain[Z_NVOICE], v_click_coeff[Z_NVOICE];
-static float z_pitch_coeff;
-static float z_pitch_coeff_kick;
+static float z_pitch_coeff; /* toms fallback 1-pole */
+static float v_p_age[Z_NVOICE];   /* samples into membrane glide */
+static float v_p_dur[Z_NVOICE];   /* glide length, samples */
+static float v_flog0[Z_NVOICE];  /* ln start Hz */
+static float v_flog1[Z_NVOICE];  /* ln end Hz */
 static float v_fm_idx[Z_NVOICE];          /* 2-op FM modulation index */
 static float v_fm_ratio[Z_NVOICE];        /* modulator / carrier */
 static float v_fm_fb[Z_NVOICE];           /* mild feedback */
@@ -111,20 +118,57 @@ static float z_sat(float x, float drive)
     return x - (x * x * x) * 0.148f;
 }
 
+/* Tone MembraneSynth-style: freq starts at f0, exponentialRamp to f1 over pitchDecay. */
+static void z_membrane_setup(int voice, float f0, float f1, float pitch_decay_s)
+{
+    if (f0 < 20.0f) f0 = 20.0f;
+    if (f1 < 20.0f) f1 = 20.0f;
+    if (pitch_decay_s < 0.008f) pitch_decay_s = 0.008f;
+    v_freq[voice] = f0;
+    v_fend[voice] = f1;
+    v_flog0[voice] = z_logf(f0); /* ln Hz */
+    v_flog1[voice] = z_logf(f1);
+    v_p_age[voice] = 0.0f;
+    v_p_dur[voice] = pitch_decay_s * z_sr;
+}
+
+static float z_membrane_tick_freq(int v)
+{
+    float t, freq;
+    if (v_p_dur[v] <= 1.0f) {
+        v_freq[v] = v_fend[v];
+        return v_freq[v];
+    }
+    if (v_p_age[v] >= v_p_dur[v]) {
+        v_freq[v] = v_fend[v];
+        return v_freq[v];
+    }
+    v_p_age[v] += 1.0f;
+    t = v_p_age[v] / v_p_dur[v];
+    if (t >= 1.0f) {
+        v_freq[v] = v_fend[v];
+        return v_freq[v];
+    }
+    /* ln-domain lerp → true exponential Hz ramp */
+    freq = z_expf(v_flog0[v] + t * (v_flog1[v] - v_flog0[v]));
+    v_freq[v] = freq;
+    return freq;
+}
+
 static void z_init_recipes(void)
 {
     static const float G[Z_NVOICE] = {
-        0.62f, 0.45f, 0.48f, 0.44f, 0.30f, 0.44f, 0.30f, 0.24f, 0.36f, 0.32f,
+        0.70f, 0.45f, 0.48f, 0.44f, 0.30f, 0.44f, 0.30f, 0.24f, 0.36f, 0.32f,
     };
     static const float TAU[Z_NVOICE] = {
         0.11f, 0.09f, 0.045f, 0.10f, 0.018f, 0.12f, 0.09f, 0.32f, 0.04f, 0.18f,
     };
-    /* Wider kick/tom membrane sweeps — more “drum”, less sine beep. */
+    /* Membrane: kick starts high (Tone-style click→thump). Toms milder. */
     static const float F0[Z_NVOICE] = {
-        165.0f, 95.0f, 190.0f, 78.0f, 0.0f, 64.0f, 0.0f, 0.0f, 920.0f, 980.0f,
+        1400.0f, 220.0f, 190.0f, 180.0f, 0.0f, 150.0f, 0.0f, 0.0f, 920.0f, 980.0f,
     };
     static const float F1[Z_NVOICE] = {
-        42.0f, 68.0f, 175.0f, 55.0f, 0.0f, 44.0f, 0.0f, 0.0f, 520.0f, 980.0f,
+        48.0f, 90.0f, 175.0f, 72.0f, 0.0f, 58.0f, 0.0f, 0.0f, 520.0f, 980.0f,
     };
     static const float HP[Z_NVOICE] = {
         0.0f, 0.0f, 0.62f, 0.0f, 0.52f, 0.0f, 0.48f, 0.34f, 0.0f, 0.0f,
@@ -158,8 +202,7 @@ void z_init(float sample_rate_hz, uint32_t seed)
     z_noise = z_rng ^ 0xA5A5A5A5u;
     z_bpm_v = 120; z_swing_v = 0; z_engine_v = Z_ENGINE_ANA; z_playing_v = 0;
     z_step_v = -1; z_step_left = 0.0f; z_tick_v = 0;
-    z_pitch_coeff = z_expf(-1.0f / (0.028f * z_sr));
-    z_pitch_coeff_kick = z_expf(-1.0f / (0.014f * z_sr)); /* punchier drop */
+    z_pitch_coeff = z_expf(-1.0f / (0.03f * z_sr));
     z_init_recipes();
     for (v = 0; v < Z_NVOICE; v++) {
         z_pat[v] = 0;
@@ -170,6 +213,8 @@ void z_init(float sample_rate_hz, uint32_t seed)
         v_vel[v] = 0.0f;
         v_hp_x1[v] = v_hp_y1[v] = v_lp_y1[v] = 0.0f;
         v_choke[v] = 0; v_pmul[v] = 1.0f; v_fend[v] = 0.0f;
+        v_p_age[v] = v_p_dur[v] = 0.0f;
+        v_flog0[v] = v_flog1[v] = 0.0f;
         v_aux[v] = v_aux2[v] = 0.0f; v_hp_coeff[v] = 0.0f;
         v_click_env[v] = v_click_gain[v] = v_click_coeff[v] = 0.0f;
         v_fm_idx[v] = 0.0f; v_fm_ratio[v] = 1.0f; v_fm_fb[v] = 0.0f;
@@ -415,9 +460,10 @@ static float z_adsr_time(int which, int p)
     float x = (float)p * 0.01f;
     if (x < 0.0f) x = 0.0f;
     if (x > 1.0f) x = 1.0f;
-    if (which == Z_ADSR_A) return 0.001f + x * x * 0.35f;      /* ~1ms..350ms */
-    if (which == Z_ADSR_D) return 0.008f + x * x * 1.40f;      /* ~8ms..1.4s */
-    if (which == Z_ADSR_R) return 0.008f + x * x * 1.60f;      /* ~8ms..1.6s */
+    /* Drum-scaled: D=48 ≈ 110ms (old zoomy kick τ), not pad-length. */
+    if (which == Z_ADSR_A) return 0.0005f + x * x * 0.12f;     /* ~0.5ms..120ms */
+    if (which == Z_ADSR_D) return 0.006f + x * x * 0.45f;      /* ~6ms..456ms */
+    if (which == Z_ADSR_R) return 0.006f + x * x * 0.55f;      /* ~6ms..556ms */
     return 0.05f;
 }
 
@@ -587,14 +633,10 @@ void z_trigger(int voice, float velocity)
     v_pmul[voice] = semi ? z_exp2f((float)semi / 12.0f) : 1.0f;
     v_vel[voice] = velocity;
     v_level[voice] = velocity * r_gain[voice] * (float)z_p(voice, 0, 100) * 0.01f;
+    /* Default membrane endpoints (ANA kick/toms override with log ramp below). */
     v_freq[voice] = r_f0[voice] * r_pitch_mul * v_pmul[voice];
-    {
-        float g = 1.0f;
-        if (voice == Z_TOM1 || voice == Z_TOM2 || voice == Z_TOM3)
-            g = (float)z_p(voice, 2, 100) * 0.01f; /* TONE → glide amount */
-        v_fend[voice] = v_freq[voice]
-            + (r_f1[voice] * r_pitch_mul * v_pmul[voice] - v_freq[voice]) * g;
-    }
+    v_fend[voice] = r_f1[voice] * r_pitch_mul * v_pmul[voice];
+    v_p_age[voice] = v_p_dur[voice] = 0.0f;
 
     /* Amp always; filt/pitch only if shaped (else stay off — no colouring). */
     z_adsr_start(voice, Z_DEST_AMP);
@@ -618,38 +660,35 @@ void z_trigger(int voice, float velocity)
         switch (voice) {
         case Z_KICK: {
             int click = z_p(voice, 2, 0);
-            v_freq[voice] = 160.0f * r_pitch_mul * v_pmul[voice];
-            v_fend[voice] = 48.0f * r_pitch_mul * v_pmul[voice];
-            v_fm_ratio[voice] = z_ratio_of(voice, 6, 0.5f); /* def 16 → 0.5 */
-            v_fm_idx[voice] = 1.5f + 6.0f * (float)z_p(voice, 7, 50) * 0.01f; /* → ~4.5 */
+            float f1 = 48.0f * r_pitch_mul * v_pmul[voice];
+            float f0 = 900.0f * r_pitch_mul * v_pmul[voice];
+            z_membrane_setup(voice, f0, f1, 0.05f);
+            v_fm_ratio[voice] = z_ratio_of(voice, 6, 0.5f);
+            v_fm_idx[voice] = 1.5f + 6.0f * (float)z_p(voice, 7, 50) * 0.01f;
             v_fm_fb[voice] = (float)z_p(voice, 9, 0) * 0.004f;
             v_aux[voice] = (float)z_p(voice, 4, 0) * 0.004f;
-            v_click_gain[voice] = (float)click * 0.006f;
-            if (click > 0) {
-                v_click_env[voice] = 1.0f;
-                v_click_coeff[voice] = z_expf(-1.0f / (0.0035f * z_sr));
-            } else {
-                v_click_env[voice] = 0.0f;
-            }
+            v_click_gain[voice] = 0.03f + (float)click * 0.008f;
+            v_click_env[voice] = 1.0f;
+            v_click_coeff[voice] = z_expf(-1.0f / (0.003f * z_sr));
             break;
         }
         case Z_TOM1:
-            v_freq[voice] = 110.0f * r_pitch_mul * v_pmul[voice];
-            v_fend[voice] = 78.0f * r_pitch_mul * v_pmul[voice];
+            z_membrane_setup(voice, 200.0f * r_pitch_mul * v_pmul[voice],
+                             90.0f * r_pitch_mul * v_pmul[voice], 0.04f);
             v_fm_ratio[voice] = z_ratio_of(voice, 5, 1.0f);
-            v_fm_idx[voice] = 1.0f + 4.0f * (float)z_p(voice, 6, 35) * 0.01f;
+            v_fm_idx[voice] = 1.0f + 4.0f * (float)z_p(voice, 6, 45) * 0.01f;
             break;
         case Z_TOM2:
-            v_freq[voice] = 92.0f * r_pitch_mul * v_pmul[voice];
-            v_fend[voice] = 64.0f * r_pitch_mul * v_pmul[voice];
+            z_membrane_setup(voice, 160.0f * r_pitch_mul * v_pmul[voice],
+                             72.0f * r_pitch_mul * v_pmul[voice], 0.04f);
             v_fm_ratio[voice] = z_ratio_of(voice, 5, 1.0f);
-            v_fm_idx[voice] = 1.0f + 4.0f * (float)z_p(voice, 6, 32) * 0.01f;
+            v_fm_idx[voice] = 1.0f + 4.0f * (float)z_p(voice, 6, 40) * 0.01f;
             break;
         case Z_TOM3:
-            v_freq[voice] = 74.0f * r_pitch_mul * v_pmul[voice];
-            v_fend[voice] = 52.0f * r_pitch_mul * v_pmul[voice];
+            z_membrane_setup(voice, 130.0f * r_pitch_mul * v_pmul[voice],
+                             55.0f * r_pitch_mul * v_pmul[voice], 0.045f);
             v_fm_ratio[voice] = z_ratio_of(voice, 5, 0.75f);
-            v_fm_idx[voice] = 1.0f + 3.5f * (float)z_p(voice, 6, 30) * 0.01f;
+            v_fm_idx[voice] = 1.0f + 3.5f * (float)z_p(voice, 6, 35) * 0.01f;
             break;
         case Z_SNARE:
             v_freq[voice] = 210.0f * r_pitch_mul * v_pmul[voice];
@@ -705,19 +744,28 @@ void z_trigger(int voice, float velocity)
     switch (voice) {
     case Z_KICK: {
         int click = z_p(voice, 2, 0);
-        tone = (float)z_p(voice, 3, 100) * 0.01f;
-        if (tone < 0.15f) tone = 0.15f;
-        /* TONE=100 → full membrane glide to f1 (classic kick). */
-        v_fend[voice] = v_freq[voice]
-            + (r_f1[voice] * r_pitch_mul * v_pmul[voice] - v_freq[voice]) * tone;
-        v_aux[voice] = (float)z_p(voice, 4, 0) * 0.01f; /* NOISE — default 0 */
-        v_click_gain[voice] = (float)click * 0.008f;
-        if (click > 0) {
-            v_click_env[voice] = 1.0f;
-            v_click_coeff[voice] = z_expf(-1.0f / (0.004f * z_sr));
-        } else {
-            v_click_env[voice] = 0.0f;
-        }
+        float f1, f0, pd;
+        tone = (float)z_p(voice, 3, 100) * 0.01f; /* TONE: sweep depth */
+        if (tone < 0.2f) tone = 0.2f;
+        f1 = 48.0f * r_pitch_mul * v_pmul[voice];
+        /* TONE=100 → full 1400→48; lower TONE pulls start closer to f1 */
+        f0 = f1 * z_powf((1400.0f * r_pitch_mul * v_pmul[voice]) / f1, tone);
+        pd = 0.045f + 0.025f * (1.0f - tone); /* deeper sweep → slightly faster */
+        z_membrane_setup(voice, f0, f1, pd);
+        v_aux[voice] = (float)z_p(voice, 4, 0) * 0.01f;
+        /* Always a short beater; CLICK scales it up */
+        v_click_gain[voice] = 0.035f + (float)click * 0.01f;
+        v_click_env[voice] = 1.0f;
+        v_click_coeff[voice] = z_expf(-1.0f / (0.003f * z_sr));
+        break;
+    }
+    case Z_TOM1: case Z_TOM2: case Z_TOM3: {
+        float g = (float)z_p(voice, 2, 100) * 0.01f; /* TONE */
+        float f1 = r_f1[voice] * r_pitch_mul * v_pmul[voice];
+        float f0 = r_f0[voice] * r_pitch_mul * v_pmul[voice];
+        if (g < 0.2f) g = 0.2f;
+        f0 = f1 * z_powf(f0 / f1, g);
+        z_membrane_setup(voice, f0, f1, 0.04f);
         break;
     }
     case Z_SNARE:
@@ -757,34 +805,30 @@ static float z_ana_tick(int v)
     if (v_amp_stage[v] == ST_OFF) return 0.0f;
     switch (v) {
     case Z_KICK: case Z_TOM1: case Z_TOM2: case Z_TOM3: {
-        float pc = (v == Z_KICK) ? z_pitch_coeff_kick : z_pitch_coeff;
-        float body;
-        v_freq[v] = v_fend[v] + (v_freq[v] - v_fend[v]) * pc;
-        v_phase[v] += v_freq[v] / z_sr;
+        float freq, body;
+        freq = z_membrane_tick_freq(v);
+        v_phase[v] += freq / z_sr;
         if (v_phase[v] >= 1.0f) v_phase[v] -= 1.0f;
         body = z_sinf(v_phase[v] * 6.2831853f);
-        /* 2nd harmonic fades as pitch drops — beater → skin. */
-        body += 0.22f * env * z_sinf(v_phase[v] * 12.56637f);
         if (v == Z_KICK) {
-            /* Built-in short beater even when CLICK=0; CLICK scales extra. */
-            float beat = env * env;
-            body += z_white() * beat * (0.045f + v_click_gain[v]);
+            /* Clean membrane + short beater. No long noise tail. */
             if (v_click_env[v] > 0.0f) {
-                body += z_white() * v_click_env[v] * v_click_gain[v] * 1.4f;
+                body += z_white() * v_click_env[v] * v_click_gain[v];
+                /* tiny 2nd harmonic only while beater is alive */
+                body += 0.12f * v_click_env[v] * z_sinf(v_phase[v] * 12.56637f);
                 v_click_env[v] *= v_click_coeff[v];
                 if (v_click_env[v] < 0.001f) v_click_env[v] = 0.0f;
             }
             if (v_aux[v] > 0.001f)
-                body += z_white() * v_aux[v] * env * 0.28f;
-            drive = (float)sp_synth[v][5] * 0.01f; /* DRIVE */
+                body += z_white() * v_aux[v] * env * 0.2f;
+            drive = (float)sp_synth[v][5] * 0.01f;
         } else {
-            /* Toms: slight noise grain from NOISE param */
             float nz = (float)sp_synth[v][3] * 0.01f;
             if (nz > 0.001f)
-                body += z_white() * nz * env * 0.12f;
+                body += z_white() * nz * env * 0.1f;
             drive = (float)sp_synth[v][4] * 0.01f;
         }
-        s = z_sat(body, drive);
+        s = drive > 0.001f ? z_sat(body, drive) : body;
         break;
     }
     case Z_SNARE: {
@@ -895,10 +939,10 @@ static float z_fm_tick(int v)
     float color;
     if (v_amp_stage[v] == ST_OFF) return 0.0f;
 
-    {
-        float pc = (v == Z_KICK) ? z_pitch_coeff_kick : z_pitch_coeff;
-        v_freq[v] = v_fend[v] + (v_freq[v] - v_fend[v]) * pc;
-    }
+    if (v == Z_KICK || v == Z_TOM1 || v == Z_TOM2 || v == Z_TOM3)
+        z_membrane_tick_freq(v);
+    else
+        v_freq[v] = v_fend[v] + (v_freq[v] - v_fend[v]) * z_pitch_coeff;
     car_hz = v_freq[v] / z_sr;
     if (car_hz < 0.0f) car_hz = 0.0f;
     mod = car_hz * v_fm_ratio[v];

@@ -10,7 +10,7 @@
 #include "euclid.c"
 #include "touch.h"
 
-#define SET_MAGIC 0x474D3036u /* GM06 — recipe-centred voice/ADSR defaults */
+#define SET_MAGIC 0x474D3037u /* GM07 — membrane log-ramp kick + drum ADSR times */
 enum { ENGINE_ANA = 0, ENGINE_FM = 1, PRESET_N = 2 };
 typedef struct {
     uint32_t magic;
