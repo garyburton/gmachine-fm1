@@ -78,18 +78,19 @@ static float v_amp_coeff[Z_NVOICE], v_filt_coeff[Z_NVOICE], v_pitch_coeff_e[Z_NV
 static float v_amp_target[Z_NVOICE], v_filt_target[Z_NVOICE], v_pitch_target[Z_NVOICE];
 enum { ST_OFF = 0, ST_A = 1, ST_D = 2, ST_S = 3, ST_R = 4 };
 
-/* Tone params only (EDIT). Amp envelope is ADSR via z_adsr_*. */
+/* Tone params only (EDIT). Amp envelope is ADSR via z_adsr_*.
+ * defs = recipe centre: UI boots here; FM RATIO is x/32 (16=0.5, 32=1.0, 190≈5.94). */
 static const z_param_def_t SYNTH_PARAMS[Z_NVOICE][Z_PARAM_MAX] = {
-    /*KICK*/   {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"CLICK",0,100,20},{"TONE",0,100,70},{"NOISE",0,100,10},{"DRIVE",0,100,0},{"RATIO",1,200,32},{"INDEX",0,100,45},{"COLOR",0,100,50},{"FB",0,100,0}},
-    /*TOM1*/   {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"TONE",0,100,100},{"NOISE",0,100,0},{"DRIVE",0,100,0},{"RATIO",1,200,32},{"INDEX",0,100,35},{"COLOR",0,100,50}},
-    /*SNARE*/  {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"SNAP",0,100,100},{"BODY",0,100,100},{"BRIGHT",0,100,60},{"NOISE",0,100,70},{"RATIO",1,200,45},{"INDEX",0,100,40},{"COLOR",0,100,55},{"DRIVE",0,100,0}},
-    /*TOM2*/   {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"TONE",0,100,100},{"NOISE",0,100,0},{"DRIVE",0,100,0},{"RATIO",1,200,32},{"INDEX",0,100,32},{"COLOR",0,100,50}},
-    /*CHAT*/   {{"LEVEL",0,150,100},{"BRIGHT",0,100,50},{"TONE",0,100,60},{"NOISE",0,100,40},{"RATIO",1,200,47},{"INDEX",0,100,70},{"COLOR",0,100,55},{"METAL",0,100,30}},
-    /*TOM3*/   {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"TONE",0,100,100},{"NOISE",0,100,0},{"DRIVE",0,100,0},{"RATIO",1,200,24},{"INDEX",0,100,30},{"COLOR",0,100,50}},
-    /*OHAT*/   {{"LEVEL",0,150,100},{"BRIGHT",0,100,50},{"TONE",0,100,55},{"NOISE",0,100,35},{"RATIO",1,200,62},{"INDEX",0,100,75},{"COLOR",0,100,50},{"METAL",0,100,40}},
-    /*CRASH*/  {{"LEVEL",0,150,100},{"BRIGHT",0,100,50},{"METAL",0,100,50},{"NOISE",0,100,40},{"RATIO",1,200,81},{"INDEX",0,100,80},{"COLOR",0,100,60},{"DRIVE",0,100,10}},
-    /*EXTRA*/  {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"WAVE",0,100,100},{"NOISE",0,100,55},{"RATIO",1,200,70},{"INDEX",0,100,50},{"COLOR",0,100,50},{"DRIVE",0,100,0}},
-    /*RIDE*/   {{"LEVEL",0,150,100},{"PING",0,100,50},{"STICK",0,100,50},{"BRIGHT",0,100,40},{"RATIO",1,200,190},{"INDEX",0,100,55},{"COLOR",0,100,50},{"NOISE",0,100,20}},
+    /*KICK*/   {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"CLICK",0,100,0},{"TONE",0,100,100},{"NOISE",0,100,0},{"DRIVE",0,100,0},{"RATIO",1,200,16},{"INDEX",0,100,50},{"COLOR",0,100,50},{"FB",0,100,0}},
+    /*TOM1*/   {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"TONE",0,100,100},{"NOISE",0,100,0},{"DRIVE",0,100,0},{"RATIO",1,200,32},{"INDEX",0,100,45},{"COLOR",0,100,50}},
+    /*SNARE*/  {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"SNAP",0,100,100},{"BODY",0,100,100},{"BRIGHT",0,100,60},{"NOISE",0,100,60},{"RATIO",1,200,45},{"INDEX",0,100,35},{"COLOR",0,100,55},{"DRIVE",0,100,0}},
+    /*TOM2*/   {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"TONE",0,100,100},{"NOISE",0,100,0},{"DRIVE",0,100,0},{"RATIO",1,200,32},{"INDEX",0,100,40},{"COLOR",0,100,50}},
+    /*CHAT*/   {{"LEVEL",0,150,100},{"BRIGHT",0,100,50},{"TONE",0,100,50},{"NOISE",0,100,0},{"RATIO",1,200,47},{"INDEX",0,100,50},{"COLOR",0,100,50},{"METAL",0,100,0}},
+    /*TOM3*/   {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"TONE",0,100,100},{"NOISE",0,100,0},{"DRIVE",0,100,0},{"RATIO",1,200,24},{"INDEX",0,100,35},{"COLOR",0,100,50}},
+    /*OHAT*/   {{"LEVEL",0,150,100},{"BRIGHT",0,100,50},{"TONE",0,100,50},{"NOISE",0,100,0},{"RATIO",1,200,62},{"INDEX",0,100,50},{"COLOR",0,100,50},{"METAL",0,100,0}},
+    /*CRASH*/  {{"LEVEL",0,150,100},{"BRIGHT",0,100,50},{"METAL",0,100,50},{"NOISE",0,100,0},{"RATIO",1,200,81},{"INDEX",0,100,55},{"COLOR",0,100,50},{"DRIVE",0,100,0}},
+    /*EXTRA*/  {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"WAVE",0,100,100},{"NOISE",0,100,70},{"RATIO",1,200,70},{"INDEX",0,100,40},{"COLOR",0,100,50},{"DRIVE",0,100,0}},
+    /*RIDE*/   {{"LEVEL",0,150,100},{"PING",0,100,50},{"STICK",0,100,50},{"BRIGHT",0,100,40},{"RATIO",1,200,190},{"INDEX",0,100,40},{"COLOR",0,100,50},{"NOISE",0,100,0}},
 };
 static const uint8_t SYNTH_PARAM_COUNT[Z_NVOICE] = {10, 8, 10, 8, 8, 8, 8, 8, 8, 8};
 static int16_t sp_synth[Z_NVOICE][Z_PARAM_MAX];
@@ -168,19 +169,29 @@ void z_init(float sample_rate_hz, uint32_t seed)
         v_amp_target[v] = v_filt_target[v] = v_pitch_target[v] = 0.0f;
         for (i = 0; i < Z_PARAM_MAX; i++)
             sp_synth[v][i] = i < SYNTH_PARAM_COUNT[v] ? SYNTH_PARAMS[v][i].def : 0;
-        /* Amp defaults: short A, medium D, S=0, R follows D. Filt/pitch milder. */
-        sp_adsr[v][Z_DEST_AMP][Z_ADSR_A] = 2;
-        sp_adsr[v][Z_DEST_AMP][Z_ADSR_D] = 55;
-        sp_adsr[v][Z_DEST_AMP][Z_ADSR_S] = 0;
-        sp_adsr[v][Z_DEST_AMP][Z_ADSR_R] = 35;
-        sp_adsr[v][Z_DEST_FILT][Z_ADSR_A] = 1;
-        sp_adsr[v][Z_DEST_FILT][Z_ADSR_D] = 40;
-        sp_adsr[v][Z_DEST_FILT][Z_ADSR_S] = 0;
-        sp_adsr[v][Z_DEST_FILT][Z_ADSR_R] = 30;
-        sp_adsr[v][Z_DEST_PITCH][Z_ADSR_A] = 0;
-        sp_adsr[v][Z_DEST_PITCH][Z_ADSR_D] = 45;
-        sp_adsr[v][Z_DEST_PITCH][Z_ADSR_S] = 0;
-        sp_adsr[v][Z_DEST_PITCH][Z_ADSR_R] = 25;
+        /* Per-voice amp ADSR ≈ old exponential τ; filt/pitch start flat (off). */
+        {
+            static const int16_t AMP_ADSR[Z_NVOICE][Z_NADSR] = {
+                /* A  D   S  R  — A=0 = instant attack like old env=1 start */
+                {0, 48, 0, 28}, /* KICK  τ~0.11 */
+                {0, 42, 0, 24}, /* TOM1  τ~0.09 */
+                {0, 28, 0, 16}, /* SNARE τ~0.045 */
+                {0, 45, 0, 26}, /* TOM2  τ~0.10 */
+                {0, 12, 0,  8}, /* CH    τ~0.018 */
+                {0, 50, 0, 30}, /* TOM3  τ~0.12 */
+                {0, 42, 0, 28}, /* OH    τ~0.09 */
+                {0, 72, 0, 55}, /* CRASH τ~0.32 */
+                {0, 24, 0, 14}, /* EXTRA τ~0.04 */
+                {0, 55, 0, 35}, /* RIDE  τ~0.18 */
+            };
+            int w;
+            for (w = 0; w < Z_NADSR; w++)
+                sp_adsr[v][Z_DEST_AMP][w] = AMP_ADSR[v][w];
+            for (w = 0; w < Z_NADSR; w++) {
+                sp_adsr[v][Z_DEST_FILT][w] = 0;
+                sp_adsr[v][Z_DEST_PITCH][w] = 0;
+            }
+        }
     }
     /* v1: single sequenced track = kick E(4,16) */
     z_lane_set_euclid(Z_KICK, 4, 16, 0);
@@ -574,24 +585,41 @@ void z_trigger(int voice, float velocity)
             + (r_f1[voice] * r_pitch_mul * v_pmul[voice] - v_freq[voice]) * g;
     }
 
-    /* Start amp + filt + pitch ADSRs (one-shot). */
+    /* Amp always; filt/pitch only if shaped (else stay off — no colouring). */
     z_adsr_start(voice, Z_DEST_AMP);
-    z_adsr_start(voice, Z_DEST_FILT);
-    z_adsr_start(voice, Z_DEST_PITCH);
+    {
+        int d, w, on;
+        for (d = Z_DEST_FILT; d <= Z_DEST_PITCH; d++) {
+            on = 0;
+            for (w = 0; w < Z_NADSR; w++)
+                if (sp_adsr[voice][d][w]) { on = 1; break; }
+            if (on)
+                z_adsr_start(voice, d);
+            else if (d == Z_DEST_FILT) {
+                v_filt_env[voice] = 0.0f; v_filt_stage[voice] = ST_OFF;
+            } else {
+                v_pitch_env[voice] = 0.0f; v_pitch_stage[voice] = ST_OFF;
+            }
+        }
+    }
 
     if (z_engine_v == Z_ENGINE_FM) {
         switch (voice) {
-        case Z_KICK:
+        case Z_KICK: {
+            int click = z_p(voice, 2, 0);
             v_freq[voice] = 160.0f * r_pitch_mul * v_pmul[voice];
             v_fend[voice] = 48.0f * r_pitch_mul * v_pmul[voice];
-            v_fm_ratio[voice] = z_ratio_of(voice, 6, 0.5f);
-            v_fm_idx[voice] = 1.5f + 6.0f * (float)z_p(voice, 7, 45) * 0.01f;
+            v_fm_ratio[voice] = z_ratio_of(voice, 6, 0.5f); /* def 16 → 0.5 */
+            v_fm_idx[voice] = 1.5f + 6.0f * (float)z_p(voice, 7, 50) * 0.01f; /* → ~4.5 */
             v_fm_fb[voice] = (float)z_p(voice, 9, 0) * 0.004f;
-            v_click_gain[voice] = (float)z_p(voice, 2, 20) * 0.006f;
-            v_click_env[voice] = 1.0f;
-            v_click_coeff[voice] = z_expf(-1.0f / (0.0035f * z_sr));
-            v_aux[voice] = (float)z_p(voice, 4, 10) * 0.004f; /* NOISE */
+            v_aux[voice] = (float)z_p(voice, 4, 0) * 0.004f;
+            if (click > 0) {
+                v_click_gain[voice] = (float)click * 0.006f;
+                v_click_env[voice] = 1.0f;
+                v_click_coeff[voice] = z_expf(-1.0f / (0.0035f * z_sr));
+            }
             break;
+        }
         case Z_TOM1:
             v_freq[voice] = 110.0f * r_pitch_mul * v_pmul[voice];
             v_fend[voice] = 78.0f * r_pitch_mul * v_pmul[voice];
@@ -662,16 +690,21 @@ void z_trigger(int voice, float velocity)
 
     /* Analogue / Tone.js zoomy path */
     switch (voice) {
-    case Z_KICK:
-        v_click_gain[voice] = (float)z_p(voice, 2, 20) * 0.008f;
-        v_click_env[voice] = 1.0f;
-        v_click_coeff[voice] = z_expf(-1.0f / (0.004f * z_sr));
-        tone = (float)z_p(voice, 3, 70) * 0.01f;
+    case Z_KICK: {
+        int click = z_p(voice, 2, 0);
+        tone = (float)z_p(voice, 3, 100) * 0.01f;
         if (tone < 0.15f) tone = 0.15f;
+        /* TONE=100 → full membrane glide to f1 (classic kick). */
         v_fend[voice] = v_freq[voice]
             + (r_f1[voice] * r_pitch_mul * v_pmul[voice] - v_freq[voice]) * tone;
-        v_aux[voice] = (float)z_p(voice, 4, 10) * 0.01f; /* NOISE mix in tick */
+        v_aux[voice] = (float)z_p(voice, 4, 0) * 0.01f; /* NOISE — default 0 */
+        if (click > 0) {
+            v_click_gain[voice] = (float)click * 0.008f;
+            v_click_env[voice] = 1.0f;
+            v_click_coeff[voice] = z_expf(-1.0f / (0.004f * z_sr));
+        }
         break;
+    }
     case Z_SNARE:
         v_aux[voice] = 0.08f + 0.7f * (float)z_p(voice, 5, 70) * 0.01f; /* NOISE */
         break;

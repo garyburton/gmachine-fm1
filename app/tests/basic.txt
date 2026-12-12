@@ -17,18 +17,19 @@ tap ENV
 wait 30
 expect panel 2
 expect edest 0
-expect atk 2
-expect dcy 55
+expect atk 0
+expect dcy 48
 turn K1 5
 wait 30
-expect atk 7
+expect atk 5
 turn K2 5
 wait 30
-expect dcy 60
+expect dcy 53
 turn SELECT 1
 wait 30
 expect edest 1
-expect atk 1
+expect atk 0
+expect dcy 0
 turn SELECT 1
 wait 30
 expect edest 2
