@@ -10,7 +10,7 @@
 #include "euclid.c"
 #include "touch.h"
 
-#define SET_MAGIC 0x474D3037u /* GM07 — membrane log-ramp kick + drum ADSR times */
+#define SET_MAGIC 0x474D3039u /* GM09 — CUTOFF/RES on EDIT page 1 (slots 1–2) */
 enum { ENGINE_ANA = 0, ENGINE_FM = 1, PRESET_N = 2 };
 typedef struct {
     uint32_t magic;
@@ -33,10 +33,9 @@ static uint8_t set_dirty;
 enum { MODE_LIVE = 0, MODE_SEQ = 1 };
 enum { PANEL_MAIN = 0, PANEL_EDIT = 1, PANEL_ENV = 2, PANEL_LFO = 3 };
 
-/* Strong cyan from Claude UI ref (same shot as pink #FAB2EB).
- * Pale #B8E8F8 collapses to near-white in RGB565 — use saturated cyan. */
-#define UI_INK   RGB(103, 232, 249)  /* #67E8F9 */
-#define UI_PLAY  RGB(165, 243, 252)  /* lighter cyan playhead */
+/* Lighter cyan for labels/chrome — still past the RGB565 near-white trap of #B8E8F8. */
+#define UI_INK   RGB(165, 243, 252)  /* #A5F3FC */
+#define UI_PLAY  RGB(186, 250, 255)  /* brighter playhead */
 #define UI_PINK  RGB(250, 178, 235)  /* #FAB2EB accent */
 #define UI_MUTED RGB(100, 120, 130)
 #define UI_BG    RGB(10, 10, 10)
@@ -51,9 +50,59 @@ static struct {
     uint8_t panel;          /* PANEL_* sticky overlay */
     uint8_t param_page;     /* EDIT pages of 4; SELECT encoder */
     uint8_t env_dest;       /* Z_DEST_* on ENV page; SELECT encoder */
+    uint8_t spoke_phase;    /* 0 retracted, 1 growing, 2 extended, 3 retracting */
+    uint32_t spoke_t0;      /* plat_ms at phase start */
     char msg[2][24];
     uint32_t msg_until;
 } ui;
+
+#define SPOKE_ANIM_MS 450u
+
+/* 0 = hidden at centre … 1 = fully attached to home step. */
+static float spoke_progress(void)
+{
+    uint32_t dt;
+    float t;
+    if (ui.spoke_phase == 0) return 0.0f;
+    if (ui.spoke_phase == 2) return 1.0f;
+    dt = plat_ms() - ui.spoke_t0;
+    if (dt >= SPOKE_ANIM_MS) {
+        if (ui.spoke_phase == 1) {
+            ui.spoke_phase = 2;
+            return 1.0f;
+        }
+        ui.spoke_phase = 0;
+        return 0.0f;
+    }
+    t = (float)dt / (float)SPOKE_ANIM_MS;
+    t = t * t * (3.0f - 2.0f * t); /* smoothstep */
+    return (ui.spoke_phase == 1) ? t : (1.0f - t);
+}
+
+static int spoke_animating(void)
+{
+    return ui.spoke_phase == 1 || ui.spoke_phase == 3;
+}
+
+static void spoke_on_play(int playing)
+{
+    float p = spoke_progress();
+    /* Continuity: if mid-anim, start from current length. */
+    if (playing) {
+        ui.spoke_phase = 1;
+        if (p > 0.001f && p < 0.999f)
+            ui.spoke_t0 = plat_ms() - (uint32_t)(p * (float)SPOKE_ANIM_MS);
+        else
+            ui.spoke_t0 = plat_ms();
+    } else {
+        ui.spoke_phase = 3;
+        if (p > 0.001f && p < 0.999f)
+            ui.spoke_t0 = plat_ms() - (uint32_t)((1.0f - p) * (float)SPOKE_ANIM_MS);
+        else
+            ui.spoke_t0 = plat_ms();
+    }
+    ui.redraw = 1;
+}
 
 static float gain_now;
 static volatile uint16_t pend_mask;
@@ -401,14 +450,39 @@ static void draw_dot(int32_t x, int32_t y, int r, uint16_t c)
     }
 }
 
-static void draw_euclid_geometry(int n, uint32_t mask, int cur)
+static void draw_thick_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c, int half)
 {
-    int i, prev = -1, first = -1;
-    int32_t x0, y0, x1, y1;
-    /* Pink accent #FAB2EB; playhead / chrome use light blue #B8E8F8. */
+    int i;
+    /* offset perpendicular to the dominant axis */
+    if ((x1 - x0) * (x1 - x0) >= (y1 - y0) * (y1 - y0)) {
+        for (i = -half; i <= half; i++)
+            cv_line(x0, y0 + i, x1, y1 + i, c);
+    } else {
+        for (i = -half; i <= half; i++)
+            cv_line(x0 + i, y0, x1 + i, y1, c);
+    }
+}
+
+static void draw_euclid_geometry(int n, uint32_t mask, int cur, int rot)
+{
+    int i, prev = -1, first = -1, home_i;
+    int32_t x0, y0, x1, y1, xs, ys;
+    /* Pink hits; cyan home follows the pattern's first step as K3 rotates. */
     uint16_t ring = RGB(50, 45, 55), hit = UI_PINK, idle = RGB(70, 65, 75);
     uint16_t play = UI_PLAY, poly = UI_PINK;
-    uint16_t startc = RGB(255, 150, 220);
+    uint16_t home = UI_INK;
+    float a0, ca, sa, px, py;
+
+    if (n < 1) n = 1;
+    /* eu_pattern: out[s] = pat[(s+rot)%n] → pat[0] lands at (n-rot)%n */
+    rot %= n;
+    if (rot < 0) rot += n;
+    home_i = (n - rot) % n;
+    a0 = ((float)home_i / (float)n) * 6.2831853f - 1.5707963f;
+    ca = fm_cosf(a0);
+    sa = fm_sinf(a0);
+    px = -sa; /* unit perpendicular */
+    py = ca;
 
     /* faint ring */
     for (i = 0; i < 128; i++) {
@@ -417,48 +491,86 @@ static void draw_euclid_geometry(int n, uint32_t mask, int cur)
                 (int32_t)((float)EU_CY + (float)EU_R * fm_sinf(a) + 0.5f), ring);
     }
 
-    /* polygon through active hits (circle order) */
-    for (i = 0; i < n; i++) {
-        if (!(mask & (1u << i))) continue;
-        eu_pos(i, n, &x1, &y1);
-        if (prev >= 0) {
-            eu_pos(prev, n, &x0, &y0);
-            cv_line(x0, y0, x1, y1, poly);
-        } else {
-            first = i;
-        }
-        prev = i;
-    }
-    if (first >= 0 && prev >= 0 && first != prev) {
-        eu_pos(prev, n, &x0, &y0);
-        eu_pos(first, n, &x1, &y1);
-        cv_line(x0, y0, x1, y1, poly);
-    }
+    /* Spoke grows from centre → home on PLAY; retracts on STOP.
+     * Cyan home outline stays visible when stopped so rotation stays readable. */
+    eu_pos(home_i, n, &xs, &ys);
+    {
+        float prog = spoke_progress();
+        int attached = (prog > 0.88f);
+        int32_t xe = (int32_t)((float)EU_CX + ((float)xs - (float)EU_CX) * prog + 0.5f);
+        int32_t ye = (int32_t)((float)EU_CY + ((float)ys - (float)EU_CY) * prog + 0.5f);
 
-    for (i = 0; i < n; i++) {
-        int on = (mask & (1u << i)) != 0;
-        int is_cur = (cur == i);
-        int is_start = (i == 0);
-        int rad;
-        uint16_t col;
-        eu_pos(i, n, &x0, &y0);
-        if (is_start)
-            rad = is_cur ? 7 : 6;           /* step 0 larger = track start */
-        else if (is_cur)
-            rad = 5;
-        else if (on)
-            rad = 4;
-        else
-            rad = 3;
-        if (is_cur)
-            col = play;
-        else if (is_start)
-            col = on ? startc : RGB(120, 90, 110);
-        else if (on)
-            col = hit;
-        else
-            col = idle;
-        draw_dot(x0, y0, rad, col);
+        draw_dot(EU_CX, EU_CY, 3, home);
+        if (prog > 0.02f)
+            draw_thick_line(EU_CX, EU_CY, xe, ye, home, 1);
+
+        /* always: cyan outline target at home step (no digit label) */
+        draw_dot(xs, ys, 10, home);
+        draw_dot(xs, ys, 8, UI_BG);
+
+        if (attached) {
+            int32_t ax = (int32_t)((float)EU_CX + ((float)EU_R + 11.0f) * ca + 0.5f);
+            int32_t ay = (int32_t)((float)EU_CY + ((float)EU_R + 11.0f) * sa + 0.5f);
+            int32_t bx = (int32_t)((float)EU_CX + ((float)EU_R - 1.0f) * ca + 9.0f * px + 0.5f);
+            int32_t by = (int32_t)((float)EU_CY + ((float)EU_R - 1.0f) * sa + 9.0f * py + 0.5f);
+            int32_t cx = (int32_t)((float)EU_CX + ((float)EU_R - 1.0f) * ca - 9.0f * px + 0.5f);
+            int32_t cy = (int32_t)((float)EU_CY + ((float)EU_R - 1.0f) * sa - 9.0f * py + 0.5f);
+            int t;
+            for (t = 0; t <= 8; t++) {
+                float u = (float)t / 8.0f;
+                int32_t lx = (int32_t)((float)bx + u * (float)(cx - bx) + 0.5f);
+                int32_t ly = (int32_t)((float)by + u * (float)(cy - by) + 0.5f);
+                cv_line(ax, ay, lx, ly, UI_PINK);
+            }
+            cv_line(ax, ay, bx, by, home);
+            cv_line(ax, ay, cx, cy, home);
+            cv_line(bx, by, cx, cy, home);
+        }
+
+        /* polygon through active hits (circle order) */
+        for (i = 0; i < n; i++) {
+            if (!(mask & (1u << i))) continue;
+            eu_pos(i, n, &x1, &y1);
+            if (prev >= 0) {
+                eu_pos(prev, n, &x0, &y0);
+                cv_line(x0, y0, x1, y1, poly);
+            } else {
+                first = i;
+            }
+            prev = i;
+        }
+        if (first >= 0 && prev >= 0 && first != prev) {
+            eu_pos(prev, n, &x0, &y0);
+            eu_pos(first, n, &x1, &y1);
+            cv_line(x0, y0, x1, y1, poly);
+        }
+
+        for (i = 0; i < n; i++) {
+            int on = (mask & (1u << i)) != 0;
+            int is_cur = (cur == i);
+            int is_start = (i == home_i);
+            int rad;
+            uint16_t col;
+            eu_pos(i, n, &x0, &y0);
+            if (is_start)
+                rad = (is_cur || attached) ? 7 : 6;
+            else if (is_cur)
+                rad = 5;
+            else if (on)
+                rad = 4;
+            else
+                rad = 3;
+            if (is_cur)
+                col = play;
+            else if (is_start)
+                col = on ? UI_PINK : RGB(80, 130, 140);
+            else if (on)
+                col = hit;
+            else
+                col = idle;
+            /* hollow cyan ring for home is drawn above; fill the step here */
+            draw_dot(x0, y0, is_start ? rad - 1 : rad, col);
+        }
     }
 }
 
@@ -507,7 +619,7 @@ static void draw_param_grid(int v, const char *title)
             int32_t bw = span > 0 ? (int32_t)(100 * (val - d->min) / span) : 0;
             if (bw < 0) bw = 0;
             if (bw > 100) bw = 100;
-            cv_text(x + 6, y + 6, &FONT_XS, d->name, UI_MUTED);
+            cv_text(x + 6, y + 6, &FONT_XS, d->name, UI_INK);
             int_text(val, t);
             cv_text(x + 106 - text_w(&FONT_B, t), y + 4, &FONT_B, t, UI_INK);
             cv_rect(x + 6, y + 28, 100, 8, RGB(40, 44, 50));
@@ -709,7 +821,7 @@ static void draw(void)
         /* Full-screen geometry; track # top-right, length bottom-right. */
         int32_t lx;
         cv_begin(240, 240, bg);
-        draw_euclid_geometry(n, mask, z_playing() ? step : -1);
+        draw_euclid_geometry(n, mask, z_playing() ? step : -1, (int)set.rot[v]);
         cv_text(224, 4, &FONT_B, "1", ink);
         int_text(n, t);
         /* right-align length roughly: 1 digit → x≈228, 2 → x≈220 */
@@ -853,6 +965,7 @@ static void input(void)
         case B_PLAY: {
             int on = !z_playing();
             z_set_playing(on);
+            spoke_on_play(on);
             app_say(on ? "PLAYING" : "STOPPED", "");
             break;
         }
@@ -1036,8 +1149,9 @@ static void input(void)
             break;
         }
         case EN_K3: {
+            /* Clockwise knob → clockwise pattern (negate encoder delta). */
             int nn = set.n[v] ? set.n[v] : 16;
-            int r = ((int)set.rot[v] + (int)e) % nn;
+            int r = ((int)set.rot[v] - (int)e) % nn;
             if (r < 0) r += nn;
             set.rot[v] = (uint8_t)r;
             apply_track_euclid();
@@ -1099,7 +1213,8 @@ static void input(void)
 void app_frame(void)
 {
     input();
-    if (ui.redraw || z_playing()) {
+    /* Redraw while playing (playhead) or during spoke grow/retract. */
+    if (ui.redraw || z_playing() || spoke_animating()) {
         draw();
         ui.redraw = 0;
     }

@@ -35,8 +35,9 @@ Kick · Snare · CH · OH · Tom L · Tom M · Tom H · Crash · Ride · Clap
 
 ## Sound edit
 
-**EDIT** — tone / FM params for the selected voice (LEVEL, PITCH, CLICK/TONE/NOISE/DRIVE,
-RATIO, INDEX, COLOR, FB, …). **SELECT** pages groups of 4. Changing a param auditions when
+**EDIT** — tone / FM params for the selected voice. Page 1 always starts
+**LEVEL · CUTOFF · RES · …** (CUTOFF/RES drive a resonant LPF; kick default CUTOFF 48).
+**SELECT** pages groups of 4. Changing a param auditions when
 stopped; silent while playing (LEVEL still live-applies). Press the same button again or SEQ to leave.
 
 **ENV** — ADSR shape for the selected destination. K1–K4 = A / D / S / R.
