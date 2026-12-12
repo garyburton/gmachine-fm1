@@ -1,10 +1,8 @@
-/* Gmachine core: zoomy-fm1 synth drum voices + Euclidean sequencer.
+/* Gmachine core: synth drum voices + Euclidean sequencer.
  * Samples/kits intentionally omitted. See gm_core.h.
  *
- * Analogue engine = Tone.js recipes from zoomy (MembraneSynth /
- * NoiseSynth / cheap MetalSynth stand-in / ride 2-op FM).
- * FM engine = dedicated 2-op FM voice set (MetalSynth-inspired hats/
- * cymbals; FM membrane kicks/toms). */
+ * Engines started from zoomy/Tone.js ports, then reshaped for GMACHINE:
+ * Analogue = punchy membrane/noise kit; FM = aggressive 2-op set. */
 #include "gm_core.h"
 #include "euclid.h"
 
@@ -69,6 +67,7 @@ static float v_aux[Z_NVOICE], v_aux2[Z_NVOICE];
 static float v_hp_coeff[Z_NVOICE];
 static float v_click_env[Z_NVOICE], v_click_gain[Z_NVOICE], v_click_coeff[Z_NVOICE];
 static float z_pitch_coeff;
+static float z_pitch_coeff_kick;
 static float v_fm_idx[Z_NVOICE];          /* 2-op FM modulation index */
 static float v_fm_ratio[Z_NVOICE];        /* modulator / carrier */
 static float v_fm_fb[Z_NVOICE];           /* mild feedback */
@@ -102,22 +101,33 @@ static float z_white(void)
     return (float)((int32_t)(z_noise >> 9) & 0x7FFFF) * (1.0f / 262144.0f) - 1.0f;
 }
 
+/* Cheap soft clip — punch without hard digital fold. */
+static float z_sat(float x, float drive)
+{
+    float d = 1.0f + drive * 2.5f;
+    x *= d;
+    if (x > 1.5f) x = 1.5f;
+    if (x < -1.5f) x = -1.5f;
+    return x - (x * x * x) * 0.148f;
+}
+
 static void z_init_recipes(void)
 {
     static const float G[Z_NVOICE] = {
-        0.55f, 0.42f, 0.42f, 0.42f, 0.28f, 0.42f, 0.28f, 0.22f, 0.30f, 0.30f,
+        0.62f, 0.45f, 0.48f, 0.44f, 0.30f, 0.44f, 0.30f, 0.24f, 0.36f, 0.32f,
     };
     static const float TAU[Z_NVOICE] = {
         0.11f, 0.09f, 0.045f, 0.10f, 0.018f, 0.12f, 0.09f, 0.32f, 0.04f, 0.18f,
     };
+    /* Wider kick/tom membrane sweeps — more “drum”, less sine beep. */
     static const float F0[Z_NVOICE] = {
-        120.0f, 82.0f, 190.0f, 69.0f, 0.0f, 58.0f, 0.0f, 0.0f, 880.0f, 980.0f,
+        165.0f, 95.0f, 190.0f, 78.0f, 0.0f, 64.0f, 0.0f, 0.0f, 920.0f, 980.0f,
     };
     static const float F1[Z_NVOICE] = {
-        47.0f, 73.4f, 180.0f, 61.7f, 0.0f, 49.0f, 0.0f, 0.0f, 880.0f, 980.0f,
+        42.0f, 68.0f, 175.0f, 55.0f, 0.0f, 44.0f, 0.0f, 0.0f, 520.0f, 980.0f,
     };
     static const float HP[Z_NVOICE] = {
-        0.0f, 0.0f, 0.60f, 0.0f, 0.45f, 0.0f, 0.45f, 0.30f, 0.0f, 0.0f,
+        0.0f, 0.0f, 0.62f, 0.0f, 0.52f, 0.0f, 0.48f, 0.34f, 0.0f, 0.0f,
     };
     int i;
     for (i = 0; i < Z_NVOICE; i++) {
@@ -148,7 +158,8 @@ void z_init(float sample_rate_hz, uint32_t seed)
     z_noise = z_rng ^ 0xA5A5A5A5u;
     z_bpm_v = 120; z_swing_v = 0; z_engine_v = Z_ENGINE_ANA; z_playing_v = 0;
     z_step_v = -1; z_step_left = 0.0f; z_tick_v = 0;
-    z_pitch_coeff = z_expf(-1.0f / (0.03f * z_sr));
+    z_pitch_coeff = z_expf(-1.0f / (0.028f * z_sr));
+    z_pitch_coeff_kick = z_expf(-1.0f / (0.014f * z_sr)); /* punchier drop */
     z_init_recipes();
     for (v = 0; v < Z_NVOICE; v++) {
         z_pat[v] = 0;
@@ -613,10 +624,12 @@ void z_trigger(int voice, float velocity)
             v_fm_idx[voice] = 1.5f + 6.0f * (float)z_p(voice, 7, 50) * 0.01f; /* → ~4.5 */
             v_fm_fb[voice] = (float)z_p(voice, 9, 0) * 0.004f;
             v_aux[voice] = (float)z_p(voice, 4, 0) * 0.004f;
+            v_click_gain[voice] = (float)click * 0.006f;
             if (click > 0) {
-                v_click_gain[voice] = (float)click * 0.006f;
                 v_click_env[voice] = 1.0f;
                 v_click_coeff[voice] = z_expf(-1.0f / (0.0035f * z_sr));
+            } else {
+                v_click_env[voice] = 0.0f;
             }
             break;
         }
@@ -698,15 +711,17 @@ void z_trigger(int voice, float velocity)
         v_fend[voice] = v_freq[voice]
             + (r_f1[voice] * r_pitch_mul * v_pmul[voice] - v_freq[voice]) * tone;
         v_aux[voice] = (float)z_p(voice, 4, 0) * 0.01f; /* NOISE — default 0 */
+        v_click_gain[voice] = (float)click * 0.008f;
         if (click > 0) {
-            v_click_gain[voice] = (float)click * 0.008f;
             v_click_env[voice] = 1.0f;
             v_click_coeff[voice] = z_expf(-1.0f / (0.004f * z_sr));
+        } else {
+            v_click_env[voice] = 0.0f;
         }
         break;
     }
     case Z_SNARE:
-        v_aux[voice] = 0.08f + 0.7f * (float)z_p(voice, 5, 70) * 0.01f; /* NOISE */
+        v_aux[voice] = 0.10f + 0.65f * (float)z_p(voice, 5, 60) * 0.01f; /* NOISE */
         break;
     case Z_CLOSED_HAT: case Z_OPEN_HAT: case Z_CRASH: {
         float bm = 0.25f + 1.5f * (float)z_p(voice, 1, 50) * 0.01f; /* BRIGHT */
@@ -733,80 +748,122 @@ static float z_step_samples(void)
     return (60.0f / (float)z_bpm_v) * (z_sr * 0.25f);
 }
 
-/* Analogue engine: MembraneSynth / NoiseSynth / Metal stand-in (Tone.js). */
+/* Analogue engine — GMACHINE membrane/noise kit (Tone.js was the seed, not the ceiling). */
 static float z_ana_tick(int v)
 {
     float s = 0.0f;
     float env = v_env[v];
+    float drive = 0.0f;
     if (v_amp_stage[v] == ST_OFF) return 0.0f;
     switch (v) {
     case Z_KICK: case Z_TOM1: case Z_TOM2: case Z_TOM3: {
-        v_freq[v] = v_fend[v] + (v_freq[v] - v_fend[v]) * z_pitch_coeff;
+        float pc = (v == Z_KICK) ? z_pitch_coeff_kick : z_pitch_coeff;
+        float body;
+        v_freq[v] = v_fend[v] + (v_freq[v] - v_fend[v]) * pc;
         v_phase[v] += v_freq[v] / z_sr;
         if (v_phase[v] >= 1.0f) v_phase[v] -= 1.0f;
-        s = z_sinf(v_phase[v] * 6.2831853f);
-        if (v == Z_KICK && v_click_env[v] > 0.0f) {
-            s += z_white() * v_click_env[v] * v_click_gain[v];
-            v_click_env[v] *= v_click_coeff[v];
-            if (v_click_env[v] < 0.001f) v_click_env[v] = 0.0f;
+        body = z_sinf(v_phase[v] * 6.2831853f);
+        /* 2nd harmonic fades as pitch drops — beater → skin. */
+        body += 0.22f * env * z_sinf(v_phase[v] * 12.56637f);
+        if (v == Z_KICK) {
+            /* Built-in short beater even when CLICK=0; CLICK scales extra. */
+            float beat = env * env;
+            body += z_white() * beat * (0.045f + v_click_gain[v]);
+            if (v_click_env[v] > 0.0f) {
+                body += z_white() * v_click_env[v] * v_click_gain[v] * 1.4f;
+                v_click_env[v] *= v_click_coeff[v];
+                if (v_click_env[v] < 0.001f) v_click_env[v] = 0.0f;
+            }
+            if (v_aux[v] > 0.001f)
+                body += z_white() * v_aux[v] * env * 0.28f;
+            drive = (float)sp_synth[v][5] * 0.01f; /* DRIVE */
+        } else {
+            /* Toms: slight noise grain from NOISE param */
+            float nz = (float)sp_synth[v][3] * 0.01f;
+            if (nz > 0.001f)
+                body += z_white() * nz * env * 0.12f;
+            drive = (float)sp_synth[v][4] * 0.01f;
         }
+        s = z_sat(body, drive);
         break;
     }
     case Z_SNARE: {
         float x = z_white();
         float a = r_hp[v] * r_bright > 1.0f ? 1.0f : r_hp[v] * r_bright;
-        float hp = a * (v_hp_y1[v] + x - v_hp_x1[v]);
+        float hp, snap, body, bright;
+        float sn = (float)sp_synth[v][2] * 0.01f; /* SNAP */
+        float bd = (float)sp_synth[v][3] * 0.01f; /* BODY */
+        bright = (float)sp_synth[v][4] * 0.01f;
+        hp = a * (v_hp_y1[v] + x - v_hp_x1[v]);
         v_hp_x1[v] = x; v_hp_y1[v] = hp;
-        v_lp_y1[v] += v_aux[v] * (hp - v_lp_y1[v]);
-        v_phase[v] += 190.0f * v_pmul[v] / z_sr;
+        /* tighter band for wires */
+        v_lp_y1[v] += (0.18f + 0.55f * v_aux[v]) * (hp - v_lp_y1[v]);
+        v_phase[v] += (175.0f + 40.0f * bright) * v_pmul[v] / z_sr;
         if (v_phase[v] >= 1.0f) v_phase[v] -= 1.0f;
-        s = v_lp_y1[v] * (1.6f * (float)sp_synth[v][2] * 0.01f)
-          + 0.5f * (float)sp_synth[v][3] * 0.01f * z_sinf(v_phase[v] * 6.2831853f);
+        body = z_sinf(v_phase[v] * 6.2831853f);
+        /* transient snap from env^3 */
+        snap = z_white() * sn * env * env * env * 1.8f;
+        s = v_lp_y1[v] * (1.15f + 0.9f * sn)
+          + body * (0.35f + 0.55f * bd)
+          + snap;
+        s = z_sat(s, bright * 0.35f);
         break;
     }
     case Z_CLOSED_HAT: case Z_OPEN_HAT: case Z_CRASH: {
         float x = z_white();
+        float y = z_white(); /* 2nd stream — metallic grain */
         float hp = v_hp_coeff[v] * (v_hp_y1[v] + x - v_hp_x1[v]);
+        float metal = (x * y); /* bipolar grit */
         v_hp_x1[v] = x; v_hp_y1[v] = hp;
-        s = hp;
+        s = hp * 0.75f + metal * 0.35f * env;
+        if (v == Z_CLOSED_HAT)
+            s *= 1.15f; /* a bit hotter / shorter character via amp ADSR */
         if (v == Z_CRASH) {
             float sq = 0.0f;
-            v_phase[v] += 3190.0f / z_sr;
+            float m = v_aux[v];
+            v_phase[v] += 2890.0f / z_sr;
             if (v_phase[v] >= 1.0f) v_phase[v] -= 1.0f;
-            v_phase2[v] += 4710.0f / z_sr;
+            v_phase2[v] += 4370.0f / z_sr;
             if (v_phase2[v] >= 1.0f) v_phase2[v] -= 1.0f;
-            sq += v_phase[v] < 0.5f ? 0.10f * v_aux[v] : -0.10f * v_aux[v];
-            sq += v_phase2[v] < 0.5f ? 0.07f * v_aux[v] : -0.07f * v_aux[v];
-            s = s * 0.85f + sq;
+            sq += v_phase[v] < 0.5f ? 0.14f * m : -0.14f * m;
+            sq += v_phase2[v] < 0.5f ? 0.10f * m : -0.10f * m;
+            s = s * 0.72f + sq + metal * 0.2f;
         }
         break;
     }
     case Z_RIDE: {
-        float beta = (3.0f + 15.0f * env) * v_aux[v];
+        float beta = (4.0f + 14.0f * env) * (0.4f + v_aux[v]);
         float car = 980.0f / z_sr;
         float x = z_white();
-        float hp = 0.3f * (v_hp_y1[v] + x - v_hp_x1[v]);
+        float hp = 0.28f * (v_hp_y1[v] + x - v_hp_x1[v]);
         v_hp_x1[v] = x; v_hp_y1[v] = hp;
         v_phase2[v] += (980.0f * 5.94f) / z_sr;
         if (v_phase2[v] >= 1.0f) v_phase2[v] -= 1.0f;
         v_phase[v] += car * (1.0f + beta * z_sinf(v_phase2[v] * 6.2831853f));
         v_phase[v] -= (float)(int32_t)v_phase[v];
-        s = z_sinf(v_phase[v] * 6.2831853f) + v_aux2[v] * hp * env;
+        s = z_sinf(v_phase[v] * 6.2831853f) * (0.85f + 0.2f * env)
+          + v_aux2[v] * hp * env;
         break;
     }
-    case Z_EXTRA1: {
+    case Z_EXTRA1: { /* clap: staggered noise bursts + short tone */
         float w = (float)sp_synth[v][2] * 0.01f;
-        float sq;
-        v_phase[v] += 880.0f * v_pmul[v] / z_sr;
+        float burst;
+        float t = 1.0f - env; /* 0 at start → 1 at end */
+        /* 3 noise pulses at t≈0, 0.08, 0.16 in env-space (cheap) */
+        burst = env * env;
+        if (env > 0.75f) burst += (env - 0.75f) * 4.0f;
+        if (env > 0.55f && env < 0.85f) burst += 0.7f;
+        if (env > 0.35f && env < 0.65f) burst += 0.5f;
+        v_phase[v] += (720.0f + 200.0f * w) * v_pmul[v] / z_sr;
         if (v_phase[v] >= 1.0f) v_phase[v] -= 1.0f;
-        sq = v_phase[v] < 0.5f ? 1.0f : -1.0f;
-        s = sq * w + z_sinf(v_phase[v] * 6.2831853f) * (1.0f - w) * 1.1f;
+        s = z_white() * burst * (0.7f + 0.5f * (float)sp_synth[v][3] * 0.01f)
+          + z_sinf(v_phase[v] * 6.2831853f) * (1.0f - w) * 0.35f * env;
+        (void)t;
         break;
     }
     default:
         break;
     }
-    /* filter dest light hook: blend extra HP noise (no state mutate) */
     if (v_filt_env[v] > 0.001f && (v == Z_CLOSED_HAT || v == Z_OPEN_HAT
                                    || v == Z_CRASH || v == Z_SNARE)) {
         float fe = v_filt_env[v];
@@ -814,14 +871,13 @@ static float z_ana_tick(int v)
         float hp = (0.25f + 0.5f * fe) * (x - v_hp_x1[v]);
         s = s * (0.85f + 0.15f * fe) + hp * 0.2f * fe;
     }
-    /* pitch dest light hook: tiny noise FM — audible, non-compounding */
     if (v_pitch_env[v] > 0.001f && (v == Z_KICK || v == Z_TOM1 || v == Z_TOM2
                                     || v == Z_TOM3 || v == Z_EXTRA1)) {
-        s *= (1.0f + 0.08f * v_pitch_env[v] * z_sinf(v_phase[v] * 12.566f));
+        /* pitch dest: momentary sharp — scale frequency this sample only */
+        float pe = v_pitch_env[v];
+        v_phase[v] += (v_freq[v] * 0.35f * pe) / z_sr;
+        if (v_phase[v] >= 1.0f) v_phase[v] -= 1.0f;
     }
-    /* kick noise from EDIT NOISE */
-    if (v == Z_KICK && v_aux[v] > 0.001f)
-        s += z_white() * v_aux[v] * env * 0.35f;
 
     z_adsr_tick_all(v);
     env = v_env[v];
@@ -830,85 +886,124 @@ static float z_ana_tick(int v)
     return s * v_level[v] * env;
 }
 
-/* FM engine: 2-op FM (carrier + sin modulator). Hats/cymbals use
- * TR-808-ish inharmonic ratios from Tone MetalSynth. */
+/* FM engine — aggressive 2-op set, clearly different from Analogue. */
 static float z_fm_tick(int v)
 {
     float s = 0.0f;
     float env = v_env[v];
     float car_hz, mod, idx, x, hp;
+    float color;
     if (v_amp_stage[v] == ST_OFF) return 0.0f;
 
-    v_freq[v] = v_fend[v] + (v_freq[v] - v_fend[v]) * z_pitch_coeff;
+    {
+        float pc = (v == Z_KICK) ? z_pitch_coeff_kick : z_pitch_coeff;
+        v_freq[v] = v_fend[v] + (v_freq[v] - v_fend[v]) * pc;
+    }
     car_hz = v_freq[v] / z_sr;
     if (car_hz < 0.0f) car_hz = 0.0f;
     mod = car_hz * v_fm_ratio[v];
-    idx = v_fm_idx[v] * env;
+    /* Index falls with env but keeps a floor so FM bite lasts into the body. */
+    idx = v_fm_idx[v] * (0.25f + 0.75f * env);
+    /* COLOR param (index varies) tilts modulator ratio slightly */
+    {
+        static const int8_t COLOR_I[Z_NVOICE] = {
+            8, 7, 8, 7, 6, 7, 6, 6, 6, 6
+        }; /* KICK..RIDE — -1 would mean none; all have COLOR-ish slot */
+        int ci = COLOR_I[v];
+        color = (ci >= 0 && ci < SYNTH_PARAM_COUNT[v])
+              ? (float)sp_synth[v][ci] * 0.01f : 0.5f;
+    }
+    mod *= (0.85f + 0.3f * color);
+
     v_phase2[v] += mod;
     if (v_phase2[v] >= 1.0f) v_phase2[v] -= (float)(int32_t)v_phase2[v];
     if (v_phase2[v] < 0.0f) v_phase2[v] += 1.0f;
-    v_phase[v] += car_hz * (1.0f + idx * z_sinf(v_phase2[v] * 6.2831853f));
+    {
+        float mod_sig = z_sinf(v_phase2[v] * 6.2831853f);
+        if (v_fm_fb[v] > 0.0001f)
+            mod_sig = z_sat(mod_sig + v_fm_fb[v] * 8.0f * mod_sig * mod_sig, 0.2f);
+        v_phase[v] += car_hz * (1.0f + idx * mod_sig);
+    }
     v_phase[v] -= (float)(int32_t)v_phase[v];
     if (v_phase[v] < 0.0f) v_phase[v] += 1.0f;
     s = z_sinf(v_phase[v] * 6.2831853f);
 
     switch (v) {
-    case Z_KICK:
+    case Z_KICK: {
+        /* Sub sine under FM carrier — club kick weight */
+        float sub_ph = v_phase[v] * 0.5f;
+        float sub = z_sinf(sub_ph * 6.2831853f);
+        s = s * 0.7f + sub * 0.45f;
+        s += z_white() * env * env * (0.04f + v_click_gain[v]);
         if (v_click_env[v] > 0.0f) {
-            s += z_white() * v_click_env[v] * v_click_gain[v];
+            s += z_white() * v_click_env[v] * v_click_gain[v] * 1.2f;
             v_click_env[v] *= v_click_coeff[v];
             if (v_click_env[v] < 0.001f) v_click_env[v] = 0.0f;
         }
+        if (v_aux[v] > 0.001f)
+            s += z_white() * v_aux[v] * env * 0.2f;
+        s = z_sat(s, (float)sp_synth[v][5] * 0.01f);
+        break;
+    }
+    case Z_TOM1: case Z_TOM2: case Z_TOM3:
+        s = z_sat(s + 0.15f * env * z_sinf(v_phase[v] * 12.566f),
+                  (float)sp_synth[v][4] * 0.01f);
         break;
     case Z_SNARE: {
+        float sn = (float)sp_synth[v][2] * 0.01f;
+        float bd = (float)sp_synth[v][3] * 0.01f;
         x = z_white();
-        hp = 0.55f * (v_hp_y1[v] + x - v_hp_x1[v]);
+        hp = 0.58f * (v_hp_y1[v] + x - v_hp_x1[v]);
         v_hp_x1[v] = x; v_hp_y1[v] = hp;
-        s = s * (0.55f + 0.35f * (float)sp_synth[v][4] * 0.01f)
-          + hp * v_aux[v] * (0.9f + 0.6f * (float)sp_synth[v][3] * 0.01f);
+        s = s * (0.4f + 0.45f * bd)
+          + hp * v_aux[v] * (0.85f + 0.7f * sn)
+          + z_white() * sn * env * env * env * 1.4f;
+        s = z_sat(s, (float)sp_synth[v][4] * 0.008f);
         break;
     }
     case Z_CRASH: {
-        /* second inharmonic FM partial */
         float p2 = v_phase[v] * v_aux[v];
+        float p3;
         p2 -= (float)(int32_t)p2;
-        s = s * 0.7f + 0.45f * z_sinf(p2 * 6.2831853f);
+        p3 = v_phase[v] * (v_aux[v] * 1.37f);
+        p3 -= (float)(int32_t)p3;
+        s = s * 0.55f + 0.35f * z_sinf(p2 * 6.2831853f)
+          + 0.25f * z_sinf(p3 * 6.2831853f);
         x = z_white();
-        hp = 0.25f * (v_hp_y1[v] + x - v_hp_x1[v]);
+        hp = 0.28f * (v_hp_y1[v] + x - v_hp_x1[v]);
         v_hp_x1[v] = x; v_hp_y1[v] = hp;
-        s += hp * 0.2f * env;
+        s += hp * 0.28f * env + (x * z_white()) * 0.12f * env;
         break;
     }
     case Z_RIDE: {
         x = z_white();
         hp = 0.3f * (v_hp_y1[v] + x - v_hp_x1[v]);
         v_hp_x1[v] = x; v_hp_y1[v] = hp;
-        s += v_aux2[v] * hp * env;
+        s = s * (0.8f + 0.25f * env) + v_aux2[v] * hp * env;
         break;
     }
     case Z_EXTRA1: {
+        float burst = env * env;
+        if (env > 0.55f && env < 0.9f) burst += 0.6f;
+        if (env > 0.3f && env < 0.7f) burst += 0.45f;
         x = z_white();
-        hp = 0.5f * (v_hp_y1[v] + x - v_hp_x1[v]);
+        hp = 0.55f * (v_hp_y1[v] + x - v_hp_x1[v]);
         v_hp_x1[v] = x; v_hp_y1[v] = hp;
-        s = s * 0.45f + hp * v_aux[v];
+        s = s * 0.3f + hp * v_aux[v] * burst;
         break;
     }
-    case Z_CLOSED_HAT: case Z_OPEN_HAT:
-        /* brighten with a touch of noise */
+    case Z_CLOSED_HAT: case Z_OPEN_HAT: {
+        /* FM carrier + ring-mod noise — more metal than ANA hats */
         x = z_white();
-        s = s * 0.85f + x * 0.12f * env;
+        s = s * 0.7f + (s * x) * 0.45f * env + x * 0.1f * env;
         break;
+    }
     default:
         break;
     }
 
-    /* mild feedback from EDIT FB */
-    if (v_fm_fb[v] > 0.0001f)
-        s = s + v_fm_fb[v] * s * s;
-
-    /* pitch dest: brightness shimmer, non-compounding */
     if (v_pitch_env[v] > 0.001f)
-        s *= (1.0f + 0.10f * v_pitch_env[v] * z_sinf(v_phase[v] * 18.84f));
+        v_phase[v] += (v_freq[v] * 0.4f * v_pitch_env[v]) / z_sr;
     if (v_filt_env[v] > 0.001f && (v == Z_CLOSED_HAT || v == Z_OPEN_HAT
                                    || v == Z_CRASH || v == Z_SNARE || v == Z_RIDE)) {
         float fe = v_filt_env[v];
