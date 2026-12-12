@@ -184,3 +184,19 @@ turn ALGO -1
 wait 30
 expect track 0
 expect k 6
+# TRIG dialog: long-press lit white key (ON step) in SEQ
+tap SEQ
+wait 30
+expect mode 1
+turn K1 4
+wait 30
+key w0 down
+wait 500
+expect trig 1
+expect panel 4
+expect tstep 0
+shot trig_dialog.png
+tap SEQ
+wait 30
+expect trig 0
+expect mode 1

@@ -36,7 +36,7 @@ static settings_t set;
 static uint8_t set_dirty;
 
 enum { MODE_LIVE = 0, MODE_SEQ = 1 };
-enum { PANEL_MAIN = 0, PANEL_EDIT = 1, PANEL_ENV = 2, PANEL_LFO = 3 };
+enum { PANEL_MAIN = 0, PANEL_EDIT = 1, PANEL_ENV = 2, PANEL_LFO = 3, PANEL_TRIG = 4 };
 
 /* Lighter cyan for labels/chrome — still past the RGB565 near-white trap of #B8E8F8. */
 #define UI_INK   RGB(165, 243, 252)  /* #A5F3FC */
@@ -57,9 +57,17 @@ static struct {
     uint8_t env_dest;       /* Z_DEST_* on ENV page; SELECT encoder */
     uint8_t spoke_phase;    /* 0 retracted, 1 growing, 2 extended, 3 retracting */
     uint32_t spoke_t0;      /* plat_ms at phase start */
+    int8_t trig_step;       /* step index while PANEL_TRIG; -1 none */
+    int8_t hold_key;        /* white-key long-press candidate; -1 none */
+    uint8_t hold_fired;     /* 1 once hold opened TRIG (ignore until release) */
+    uint32_t hold_t0;
     char msg[2][24];
     uint32_t msg_until;
 } ui;
+
+#define TRIG_HOLD_MS 450u
+
+static int step_page_now(void);
 
 #define SPOKE_ANIM_MS 450u
 #define POLY_ANIM_MS  300u
@@ -331,6 +339,29 @@ static int black_index(int key)
     for (i = 0; i < 11; i++)
         if ((int)BK[i] == key) return i;
     return -1;
+}
+
+/* White-key bank index 0..15, or -1. */
+static int white_index(int key)
+{
+    static const uint8_t WK[16] = PLAT_WHITE_KEYS;
+    int i;
+    for (i = 0; i < 16; i++)
+        if ((int)WK[i] == key) return i;
+    return -1;
+}
+
+/* Map a white key to the current page's step, or -1 if out of lane length. */
+static int white_to_step(int key)
+{
+    int wi = white_index(key);
+    int v, n, s;
+    if (wi < 0) return -1;
+    v = cur_voice();
+    n = set.n[v] ? set.n[v] : 16;
+    s = step_page_now() * 16 + wi;
+    if (s < 0 || s >= n) return -1;
+    return s;
 }
 
 static const char *voice_say(int v)
@@ -718,6 +749,9 @@ void app_init(void)
     ui.keys = ui.btn = 0;
     ui.redraw = 1;
     ui.last_key = 0;
+    ui.trig_step = -1;
+    ui.hold_key = -1;
+    ui.hold_fired = 0;
 #ifdef PLAT_HOST
     z_init(44100.0f, 0x5EEDu);
 #else
@@ -972,6 +1006,40 @@ static void draw_lfo(void)
     cv_blit(0, 0);
 }
 
+/* Empty per-hit dialog (nudge / probability / … later). Long-press a lit white key. */
+static void draw_trig(void)
+{
+    char t[32], num[12];
+    int j;
+    static const char *const ROWS[4] = { "NUDGE", "PROB", "...", "..." };
+    static const char *const KLAB[4] = { "K1", "K2", "K3", "K4" };
+    uint32_t now = plat_ms();
+
+    cv_begin(240, 240, UI_BG);
+    cv_text(8, 6, &FONT_B, "TRIG", UI_INK);
+    int_text((int32_t)ui.trig_step + 1, num);
+    t[0] = 0;
+    text_cat(t, "STEP ");
+    text_cat(t, num);
+    cv_text(234 - text_w(&FONT_XS, t), 10, &FONT_XS, t, UI_PINK);
+    cv_text(8, 26, &FONT_XS, voice_say(set.voice), UI_MUTED);
+    if (now < ui.msg_until && ui.msg[0][0]) {
+        int32_t x = cv_text(8, 42, &FONT_XS, ui.msg[0], UI_INK);
+        if (ui.msg[1][0])
+            cv_text(x + 6, 42, &FONT_XS, ui.msg[1], UI_PINK);
+    }
+    for (j = 0; j < 4; j++) {
+        int32_t x = 6 + (j % 2) * 116;
+        int32_t y = 56 + (j / 2) * 86;
+        cv_rect(x, y, 112, 78, UI_INK);
+        cv_rect(x + 1, y + 1, 110, 76, UI_CARD);
+        cv_text(x + 6, y + 8, &FONT_XS, ROWS[j], UI_INK);
+        cv_text(x + 6, y + 58, &FONT_XS, KLAB[j], UI_MUTED);
+        cv_text(x + 6, y + 30, &FONT_XS, "—", UI_MUTED);
+    }
+    cv_blit(0, 0);
+}
+
 static void draw_edit(void)
 {
     char title[24] = "";
@@ -1109,6 +1177,10 @@ static void draw(void)
     }
     if (ui.panel == PANEL_LFO) {
         draw_lfo();
+        return;
+    }
+    if (ui.panel == PANEL_TRIG) {
+        draw_trig();
         return;
     }
 
@@ -1255,6 +1327,7 @@ static void input(void)
         if ((keys & bit) && !(ui.keys & bit)) {
             uint32_t vel = touch_vel(k);
             int bi = black_index((int)k);
+            int wi = white_index((int)k);
             ui.vel[k] = (uint8_t)vel;
             ui.last_key = (int32_t)k;
             if (bi >= 0 && bi < Z_NVOICE) {
@@ -1265,8 +1338,40 @@ static void input(void)
                     queue_pend(v, (float)vel / 127.0f);
             } else {
                 queue_pend(v, (float)vel / 127.0f);
+                /* SEQ: arm long-press on a lit (ON) white-key step. */
+                if (wi >= 0 && set.mode == MODE_SEQ && ui.panel == PANEL_MAIN) {
+                    int s = white_to_step((int)k);
+                    uint32_t mask = z_lane_mask(v);
+                    if (s >= 0 && (mask & (1u << s))) {
+                        ui.hold_key = (int8_t)k;
+                        ui.hold_t0 = plat_ms();
+                        ui.hold_fired = 0;
+                    } else {
+                        ui.hold_key = -1;
+                    }
+                }
             }
             ui.redraw = 1;
+        }
+    }
+    /* Long-press → empty TRIG dialog for that hit step. */
+    if (ui.hold_key >= 0) {
+        uint32_t hbit = 1u << (uint32_t)ui.hold_key;
+        if (!(keys & hbit)) {
+            ui.hold_key = -1;
+            ui.hold_fired = 0;
+        } else if (!ui.hold_fired
+                   && set.mode == MODE_SEQ
+                   && ui.panel == PANEL_MAIN
+                   && (plat_ms() - ui.hold_t0) >= TRIG_HOLD_MS) {
+            int s = white_to_step((int)ui.hold_key);
+            uint32_t mask = z_lane_mask(v);
+            if (s >= 0 && (mask & (1u << s))) {
+                ui.trig_step = (int8_t)s;
+                set_panel(PANEL_TRIG);
+                app_say("TRIG", "STEP");
+            }
+            ui.hold_fired = 1;
         }
     }
 
@@ -1282,6 +1387,12 @@ static void input(void)
             break;
         }
         case B_SEQ:
+            if (ui.panel == PANEL_TRIG) {
+                set_panel(PANEL_MAIN);
+                ui.trig_step = -1;
+                app_say("SEQ", voice_say(set.voice));
+                break;
+            }
             set_panel(PANEL_MAIN);
             set.mode = set.mode == MODE_LIVE ? MODE_SEQ : MODE_LIVE;
             mark_dirty();
@@ -1560,6 +1671,8 @@ int app_expect(const char *what, int *got)
     if (!strcmp(what, "page")) { *got = step_page_now(); return 1; }
     if (!strcmp(what, "edit")) { *got = (ui.panel == PANEL_EDIT); return 1; }
     if (!strcmp(what, "panel")) { *got = ui.panel; return 1; }
+    if (!strcmp(what, "trig")) { *got = (ui.panel == PANEL_TRIG); return 1; }
+    if (!strcmp(what, "tstep")) { *got = (int)ui.trig_step; return 1; }
     if (!strcmp(what, "ppage")) { *got = ui.param_page; return 1; }
     if (!strcmp(what, "edest")) { *got = ui.env_dest; return 1; }
     if (!strcmp(what, "atk")) { *got = z_adsr_get(v, (int)ui.env_dest, Z_ADSR_A); return 1; }
