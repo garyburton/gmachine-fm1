@@ -62,6 +62,183 @@ static struct {
 } ui;
 
 #define SPOKE_ANIM_MS 450u
+#define POLY_ANIM_MS  300u
+#define POLY_MAX      32
+/* Full-screen Euclidean geometry (240×240). Dot radius ≤5 → keep R≤114. */
+#define EU_CX 120
+#define EU_CY 120
+#define EU_R  110
+
+/* Hit-polygon morph: angles on the ring for from→to (k/n/rot changes). */
+static float poly_from_a[POLY_MAX], poly_to_a[POLY_MAX];
+static uint8_t poly_from_n, poly_to_n;
+static uint8_t poly_anim;          /* 1 while morphing */
+static uint32_t poly_t0;
+static uint8_t poly_have;          /* 0 until first geometry drawn */
+static uint8_t poly_last_n;
+static uint8_t poly_last_rot;
+static uint32_t poly_last_mask;
+static uint8_t poly_last_track;
+
+static float poly_smoothstep(float t)
+{
+    if (t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    return t * t * (3.0f - 2.0f * t);
+}
+
+static float poly_lerp_ang(float a, float b, float t)
+{
+    float d = b - a;
+    while (d > 3.1415927f) d -= 6.2831853f;
+    while (d < -3.1415927f) d += 6.2831853f;
+    return a + d * t;
+}
+
+static int poly_collect(int n, uint32_t mask, float *out_a)
+{
+    int i, c = 0;
+    if (n < 1) return 0;
+    for (i = 0; i < n && c < POLY_MAX; i++) {
+        if (mask & (1u << i)) {
+            out_a[c] = ((float)i / (float)n) * 6.2831853f - 1.5707963f;
+            c++;
+        }
+    }
+    return c;
+}
+
+/* Capture currently displayed angles (mid-morph or settled to[]). */
+static void poly_capture_current(float *dst, uint8_t *dn)
+{
+    float t;
+    int i, m, fi, ti;
+    uint32_t dt;
+    if (!poly_anim) {
+        for (i = 0; i < (int)poly_to_n && i < POLY_MAX; i++)
+            dst[i] = poly_to_a[i];
+        *dn = poly_to_n;
+        return;
+    }
+    dt = plat_ms() - poly_t0;
+    t = poly_smoothstep((float)dt / (float)POLY_ANIM_MS);
+    m = (int)poly_from_n > (int)poly_to_n ? (int)poly_from_n : (int)poly_to_n;
+    if (m < 1) { *dn = 0; return; }
+    if (m > POLY_MAX) m = POLY_MAX;
+    for (i = 0; i < m; i++) {
+        fi = poly_from_n ? (i * (int)poly_from_n) / m : 0;
+        ti = poly_to_n ? (i * (int)poly_to_n) / m : 0;
+        if (poly_from_n == 0)
+            dst[i] = poly_to_a[ti];
+        else if (poly_to_n == 0)
+            dst[i] = poly_from_a[fi];
+        else
+            dst[i] = poly_lerp_ang(poly_from_a[fi], poly_to_a[ti], t);
+    }
+    *dn = (uint8_t)m;
+}
+
+static void poly_begin_morph(int n, uint32_t mask, int rot, int track)
+{
+    float nxt[POLY_MAX];
+    int cn;
+    uint8_t capt_n = 0;
+    float capt[POLY_MAX];
+    int i;
+    rot %= (n > 0 ? n : 1);
+    if (rot < 0) rot += n;
+    cn = poly_collect(n, mask, nxt);
+    if (poly_have
+        && poly_last_track == (uint8_t)track
+        && poly_last_n == (uint8_t)n
+        && poly_last_rot == (uint8_t)rot
+        && poly_last_mask == mask)
+        return; /* unchanged */
+    if (poly_have && poly_last_track == (uint8_t)track) {
+        poly_capture_current(capt, &capt_n);
+        poly_from_n = capt_n;
+        for (i = 0; i < (int)capt_n; i++)
+            poly_from_a[i] = capt[i];
+        poly_to_n = (uint8_t)cn;
+        for (i = 0; i < cn; i++)
+            poly_to_a[i] = nxt[i];
+        poly_anim = 1;
+        poly_t0 = plat_ms();
+    } else {
+        /* first draw or track switch: snap */
+        poly_from_n = poly_to_n = (uint8_t)cn;
+        for (i = 0; i < cn; i++)
+            poly_from_a[i] = poly_to_a[i] = nxt[i];
+        poly_anim = 0;
+        poly_have = 1;
+    }
+    poly_last_n = (uint8_t)n;
+    poly_last_rot = (uint8_t)rot;
+    poly_last_mask = mask;
+    poly_last_track = (uint8_t)track;
+}
+
+static float poly_progress(void)
+{
+    uint32_t dt;
+    if (!poly_anim) return 1.0f;
+    dt = plat_ms() - poly_t0;
+    if (dt >= POLY_ANIM_MS) {
+        poly_anim = 0;
+        poly_from_n = poly_to_n;
+        {
+            int i;
+            for (i = 0; i < (int)poly_to_n; i++)
+                poly_from_a[i] = poly_to_a[i];
+        }
+        return 1.0f;
+    }
+    return poly_smoothstep((float)dt / (float)POLY_ANIM_MS);
+}
+
+static int poly_animating(void)
+{
+    return poly_anim != 0;
+}
+
+static void draw_poly_morphed(uint16_t col)
+{
+    float t = poly_progress();
+    int i, m, fi, ti;
+    int32_t x0, y0, x1, y1, xf, yf;
+    float a, r;
+    if (poly_from_n == 0 && poly_to_n == 0) return;
+    m = (int)poly_from_n > (int)poly_to_n ? (int)poly_from_n : (int)poly_to_n;
+    if (m < 1) return;
+    if (m > POLY_MAX) m = POLY_MAX;
+    /* radius eases when appearing/disappearing */
+    if (poly_from_n == 0)
+        r = (float)EU_R * t;
+    else if (poly_to_n == 0)
+        r = (float)EU_R * (1.0f - t);
+    else
+        r = (float)EU_R;
+    for (i = 0; i < m; i++) {
+        fi = poly_from_n ? (i * (int)poly_from_n) / m : 0;
+        ti = poly_to_n ? (i * (int)poly_to_n) / m : 0;
+        if (poly_from_n == 0)
+            a = poly_to_a[ti];
+        else if (poly_to_n == 0)
+            a = poly_from_a[fi];
+        else
+            a = poly_lerp_ang(poly_from_a[fi], poly_to_a[ti], t);
+        x1 = (int32_t)((float)EU_CX + r * fm_cosf(a) + 0.5f);
+        y1 = (int32_t)((float)EU_CY + r * fm_sinf(a) + 0.5f);
+        if (i == 0) {
+            xf = x1; yf = y1;
+        } else {
+            cv_line(x0, y0, x1, y1, col);
+        }
+        x0 = x1; y0 = y1;
+    }
+    if (m >= 2)
+        cv_line(x0, y0, xf, yf, col);
+}
 
 /* 0 = hidden at centre … 1 = fully attached to home step. */
 static float spoke_progress(void)
@@ -560,11 +737,6 @@ static int clampi(int x, int lo, int hi)
     return x;
 }
 
-/* Full-screen Euclidean geometry (240×240). Dot radius ≤5 → keep R≤114. */
-#define EU_CX 120
-#define EU_CY 120
-#define EU_R  110
-
 static void eu_pos(int i, int n, int32_t *x, int32_t *y)
 {
     float a = ((float)i / (float)n) * 6.2831853f - 1.5707963f;
@@ -602,8 +774,8 @@ static void draw_thick_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint
 
 static void draw_euclid_geometry(int n, uint32_t mask, int cur, int rot)
 {
-    int i, prev = -1, first = -1, home_i;
-    int32_t x0, y0, x1, y1, xs, ys;
+    int i, home_i;
+    int32_t x0, y0, xs, ys;
     /* Pink hits; cyan home follows the pattern's first step as K3 rotates. */
     uint16_t ring = RGB(50, 45, 55), hit = UI_PINK, idle = RGB(70, 65, 75);
     uint16_t play = UI_PLAY, poly = UI_PINK;
@@ -664,23 +836,9 @@ static void draw_euclid_geometry(int n, uint32_t mask, int cur, int rot)
             cv_line(bx, by, cx, cy, home);
         }
 
-        /* polygon through active hits (circle order) */
-        for (i = 0; i < n; i++) {
-            if (!(mask & (1u << i))) continue;
-            eu_pos(i, n, &x1, &y1);
-            if (prev >= 0) {
-                eu_pos(prev, n, &x0, &y0);
-                cv_line(x0, y0, x1, y1, poly);
-            } else {
-                first = i;
-            }
-            prev = i;
-        }
-        if (first >= 0 && prev >= 0 && first != prev) {
-            eu_pos(prev, n, &x0, &y0);
-            eu_pos(first, n, &x1, &y1);
-            cv_line(x0, y0, x1, y1, poly);
-        }
+        /* polygon through active hits — morphs on k/n/rot change */
+        poly_begin_morph(n, mask, rot, cur_voice());
+        draw_poly_morphed(poly);
 
         for (i = 0; i < n; i++) {
             int on = (mask & (1u << i)) != 0;
@@ -1374,8 +1532,8 @@ static void input(void)
 void app_frame(void)
 {
     input();
-    /* Redraw while playing (playhead) or during spoke grow/retract. */
-    if (ui.redraw || z_playing() || spoke_animating()) {
+    /* Redraw while playing (playhead), spoke grow/retract, or poly morph. */
+    if (ui.redraw || z_playing() || spoke_animating() || poly_animating()) {
         draw();
         ui.redraw = 0;
     }
