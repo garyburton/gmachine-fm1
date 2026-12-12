@@ -160,19 +160,35 @@ static void test_retarget_keeps_pattern(void)
 {
     z_lane_t L;
     z_init(44100.0f, 5u);
-    z_lane_set_euclid(Z_KICK, 4, 16, 0);
-    z_lane_get(Z_KICK, &L);
+    z_lane_set_euclid(0, 4, 16, 0);
+    z_lane_get(0, &L);
     L.seq_on = 1;
-    z_lane_set(Z_KICK, &L);
-    expect(z_lane_step_hit(Z_KICK, 0) == 1, "kick has hit 0");
-    expect(z_lane_step_hit(Z_SNARE, 0) == 0, "snare empty before retarget");
-    z_lane_retarget(Z_KICK, Z_SNARE);
-    expect(z_lane_step_hit(Z_SNARE, 0) == 1, "snare inherits hit 0");
-    expect(z_lane_step_hit(Z_SNARE, 4) == 1, "snare inherits hit 4");
-    z_lane_get(Z_SNARE, &L);
-    expect(L.seq_on == 1, "snare armed");
-    z_lane_get(Z_KICK, &L);
-    expect(L.seq_on == 0, "kick disarmed");
+    z_lane_set(0, &L);
+    expect(z_lane_step_hit(0, 0) == 1, "track0 has hit 0");
+    expect(z_track_kind(0) == Z_KICK, "track0 starts kick");
+    z_lane_retarget(Z_KICK, Z_SNARE); /* sets track0 kind=snare, keeps pattern */
+    expect(z_track_kind(0) == Z_SNARE, "track0 kind snare");
+    expect(z_lane_step_hit(0, 0) == 1, "pattern kept hit 0");
+    expect(z_lane_step_hit(0, 4) == 1, "pattern kept hit 4");
+    z_lane_get(0, &L);
+    expect(L.seq_on == 1, "track0 still armed");
+}
+
+
+static void test_two_tracks_same_kind(void)
+{
+    z_lane_t L;
+    z_init(44100.0f, 6u);
+    z_track_set_kind(0, Z_KICK);
+    z_track_set_kind(1, Z_KICK);
+    z_lane_set_euclid(0, 4, 16, 0);
+    z_lane_set_euclid(1, 2, 8, 0);
+    z_lane_get(0, &L); L.seq_on = 1; z_lane_set(0, &L);
+    z_lane_get(1, &L); L.seq_on = 1; z_lane_set(1, &L);
+    expect(z_track_kind(0) == Z_KICK && z_track_kind(1) == Z_KICK, "both kick kind");
+    expect(z_lane_step_hit(0, 0) == 1, "t0 hit");
+    expect(z_lane_step_hit(1, 0) == 1, "t1 hit");
+    expect(z_lane_step_hit(1, 4) == 1, "t1 E(2,8) step4");
 }
 
 static void test_determinism(void)
@@ -198,6 +214,7 @@ int main(void)
     test_sequencer();
     test_independent_length();
     test_retarget_keeps_pattern();
+    test_two_tracks_same_kind();
     test_determinism();
     if (fails) {
         printf("%d FAIL(S)\n", fails);

@@ -41,23 +41,35 @@ void z_set_bpm(int bpm);
 int z_bpm(void);
 void z_set_swing(int percent);          /* 0..50, delays odd 16ths */
 int z_swing(void);
-void z_set_engine(int engine);          /* Z_ENGINE_ANA or Z_ENGINE_FM */
+void z_set_engine(int engine);          /* UI “current” engine mirror */
 int z_engine(void);
+/* Per-track engine so tracks can mix ANA + FM while playing. */
+void z_voice_set_engine(int track, int engine);
+int z_voice_engine(int track);
 
 void z_set_playing(int on);
 int z_playing(void);
 int z_current_step(void);               /* track-0 (kick) display step, -1 stopped */
 uint32_t z_global_tick(void);           /* free-running 16th count while playing */
 
+/* Tracks (independent lanes). Index 0..Z_NTRACK-1.
+ * Each track has its own steps, engine, synth state, and a drum *kind*
+ * (Z_KICK.. recipe). Two tracks may share a kind — fully separate copies. */
+#define Z_NTRACK 8
+
 /* Pattern bits: bit s of mask = step s has a hit. n may be 1..Z_MAX_STEPS.
- * Each lane loops on its own n — no shared bar length / no gaps. */
+ * Each track loops on its own n — no shared bar length / no gaps. */
 const uint32_t *z_pattern(void);
-uint32_t z_lane_mask(int voice);
-void z_pattern_set(const uint32_t words[Z_NVOICE]);
-void z_toggle(int voice, int step);
+uint32_t z_lane_mask(int track);
+void z_pattern_set(const uint32_t words[Z_NTRACK]);
+void z_toggle(int track, int step);
 void z_clear(void);
 
-/* Euclidean per-voice lane: k pulses over n steps, with rotation.
+void z_track_set_kind(int track, int kind); /* drum recipe Z_KICK..; keeps params */
+int  z_track_kind(int track);
+void z_track_reset_sound(int track); /* reload recipe EDIT/ADSR defaults */
+
+/* Euclidean per-track lane: k pulses over n steps, with rotation.
  * n is also the lane's loop length (independent of other lanes). */
 typedef struct {
     uint8_t k;
@@ -67,13 +79,13 @@ typedef struct {
     uint8_t seq_on;     /* 1 = this lane is driven by the sequencer */
 } z_lane_t;
 
-void z_lane_get(int voice, z_lane_t *out);
-int  z_lane_set(int voice, const z_lane_t *cfg);
-void z_lane_set_euclid(int voice, uint8_t k, uint8_t n, uint8_t rotation);
-int  z_lane_step_hit(int voice, int step);
-int  z_lane_current_step(int voice);    /* last fired step in this lane's cycle */
-/* Move the track pattern + playhead from one voice onto another (v1: one
- * sequenced track, black keys retarget which sound it plays). */
+void z_lane_get(int track, z_lane_t *out);
+int  z_lane_set(int track, const z_lane_t *cfg);
+void z_lane_set_euclid(int track, uint8_t k, uint8_t n, uint8_t rotation);
+int  z_lane_step_hit(int track, int step);
+int  z_lane_current_step(int track);    /* last fired step in this lane's cycle */
+/* Deprecated one-track helper: sets kind on track 0 and keeps its pattern.
+ * Prefer z_track_set_kind. */
 void z_lane_retarget(int from_voice, int to_voice);
 
 #define Z_PARAM_MAX 12
@@ -81,26 +93,26 @@ typedef struct {
     const char *name;
     int16_t min, max, def;
 } z_param_def_t;
-int z_param_count(int voice);
-const z_param_def_t *z_param_def(int voice, int i);
-int z_param_get(int voice, int i);
-void z_param_set(int voice, int i, int v);
-void z_params_snapshot(int16_t synth[Z_NVOICE][Z_PARAM_MAX]);
-void z_params_restore(const int16_t synth[Z_NVOICE][Z_PARAM_MAX]);
+int z_param_count(int track);
+const z_param_def_t *z_param_def(int track, int i);
+int z_param_get(int track, int i);
+void z_param_set(int track, int i, int v);
+void z_params_snapshot(int16_t synth[Z_NTRACK][Z_PARAM_MAX]);
+void z_params_restore(const int16_t synth[Z_NTRACK][Z_PARAM_MAX]);
 
 /* Per-voice ADSR destinations (ENV page). Amp is audible; filt/pitch stored
  * + light modulation hooks. Values 0..100 (S = sustain level). */
 enum { Z_DEST_AMP = 0, Z_DEST_FILT = 1, Z_DEST_PITCH = 2, Z_NDEST = 3 };
 enum { Z_ADSR_A = 0, Z_ADSR_D = 1, Z_ADSR_S = 2, Z_ADSR_R = 3, Z_NADSR = 4 };
-int z_adsr_get(int voice, int dest, int which);
-void z_adsr_set(int voice, int dest, int which, int v);
-void z_adsr_snapshot(int16_t out[Z_NVOICE][Z_NDEST][Z_NADSR]);
-void z_adsr_restore(const int16_t in[Z_NVOICE][Z_NDEST][Z_NADSR]);
+int z_adsr_get(int track, int dest, int which);
+void z_adsr_set(int track, int dest, int which, int v);
+void z_adsr_snapshot(int16_t out[Z_NTRACK][Z_NDEST][Z_NADSR]);
+void z_adsr_restore(const int16_t in[Z_NTRACK][Z_NDEST][Z_NADSR]);
 
-void z_trigger(int voice, float velocity);
+void z_trigger(int track, float velocity);
 float z_render_one(void);
 void z_render_samples(float *dst, int n);
 void z_silence(void);
 
-int z_voice_active(int voice);
-float z_voice_env(int voice);
+int z_voice_active(int track);
+float z_voice_env(int track);

@@ -125,3 +125,18 @@ expect peak_db_min -40
 tap PLAY
 wait 50
 expect playing 0
+# multi-track: LIVE OCT+ adds a track; ALGO selects
+tap SEQ
+wait 30
+expect mode 0
+expect ntracks 1
+tap OCT+
+wait 30
+expect ntracks 2
+expect track 1
+turn ALGO -1
+wait 30
+expect track 0
+tap SEQ
+wait 30
+expect mode 1

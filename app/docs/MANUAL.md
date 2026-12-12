@@ -16,16 +16,16 @@ Back up flash with M-Flasher first. Never erase `0x0–0x3FFF`.
 | PLAY | run / stop |
 | SELECT | BPM (SEQ/LIVE); **EDIT** param page; **ENV** destination amp/filter/pitch |
 | SEQ | LIVE ↔ SEQ (exits EDIT / ENV / LFO) |
-| PRESET | **engine preset**: Drums ANA ↔ Drums FM (more presets later) |
+| PRESET | **engine for current track**: Drums ANA ↔ Drums FM |
 | ENV | sticky **ADSR** page (shape + K1–4 = A/D/S/R; LED sticky) |
 | LFO | sticky **LFO** page (RATE / DEPTH stubs; LED sticky) |
 | EDIT | sticky **tone / FM** params for current voice (LED sticky) |
 | K1–K4 | SEQ: k / n / rot / swing · EDIT: tone · ENV: A/D/S/R · LFO: rate/depth |
 | GLO | clear current voice pattern |
 | SAVE | store settings |
-| OCT− / OCT+ | when stopped and **n>16**: step page 1 / page 2 |
-| ALGO | track (v1: track 1 only) |
-| Black keys | assign drum voice to track 1 (LED sticky; pattern follows). Auditions when stopped; silent switch while playing |
+| OCT− / OCT+ | **LIVE**: track count −/+ (min 1, max 8) · **SEQ** when n>16: step page 1 / 2 |
+| ALGO | select track (1…n) |
+| Black keys | set drum **kind** for the current track (same kind allowed on multiple tracks). Auditions when stopped; silent while playing |
 | White keys | audition current voice; SEQ LEDs = step bank |
 
 ### Black keys (left → right)
@@ -48,9 +48,12 @@ Amp is a one-shot A→D→R. ENV knobs reshape while a note is sounding.
 
 ## Sequencer
 
-v1 is **one track**. The SEQ screen draws Euclidean geometry for the **selected
-voice**. Track length **n** is that voice’s loop — free-running clock, no shared
-bar gaps.
+Up to **8 tracks**. Each track is an independent lane: its own steps, ANA/FM
+engine, drum voice **kind**, and synth voice (two tracks may both be Kick).
+**LIVE** lists tracks; **OCT±** change the count. **ALGO** selects the active
+track; SEQ geometry edits that track. Black keys set the current track’s drum
+kind without stealing it from other tracks. New tracks start empty (k=0) —
+raise **k** or toggle steps to hear them. Free-running clock; no shared bar gaps.
 
 When **n > 16**, whites are a bank: page 1 = 0–15, page 2 = 16…n−1. Playing
 auto-follows the playhead; stopped uses OCT± (**OCT−** / **OCT+** LEDs). Hits

@@ -10,21 +10,26 @@
 #include "euclid.c"
 #include "touch.h"
 
-#define SET_MAGIC 0x474D3039u /* GM09 — CUTOFF/RES on EDIT page 1 (slots 1–2) */
+#define SET_MAGIC 0x474D3042u /* GM0B — independent track synth slots */
 enum { ENGINE_ANA = 0, ENGINE_FM = 1, PRESET_N = 2 };
+#define Z_MAX_TRACKS 8
 typedef struct {
     uint32_t magic;
     int16_t bpm;
     int8_t swing;
-    int8_t voice;           /* Z_* drum voice for track 1 */
+    int8_t voice;           /* mirror: track_voice[cur_track] */
     uint8_t mode;           /* LIVE or SEQ */
-    uint8_t engine;         /* preset index: 0 Drums ANA, 1 Drums FM */
-    uint32_t pat[Z_NVOICE];
-    uint8_t k[Z_NVOICE], n[Z_NVOICE], rot[Z_NVOICE], euc[Z_NVOICE];
-    int16_t params[Z_NVOICE][Z_PARAM_MAX];
-    int16_t lfo_rate[Z_NVOICE];   /* 1..100 — stub until LFO DSP */
-    int16_t lfo_depth[Z_NVOICE];  /* 0..100 */
-    int16_t adsr[Z_NVOICE][Z_NDEST][Z_NADSR];
+    uint8_t engine;         /* mirror: track_engine[cur_track] */
+    uint8_t n_tracks;       /* 1..Z_MAX_TRACKS */
+    uint8_t cur_track;      /* 0..n_tracks-1 */
+    int8_t track_voice[Z_MAX_TRACKS];
+    uint8_t track_engine[Z_MAX_TRACKS];
+    uint32_t pat[Z_MAX_TRACKS];
+    uint8_t k[Z_MAX_TRACKS], n[Z_MAX_TRACKS], rot[Z_MAX_TRACKS], euc[Z_MAX_TRACKS];
+    int16_t params[Z_MAX_TRACKS][Z_PARAM_MAX];
+    int16_t lfo_rate[Z_MAX_TRACKS];   /* 1..100 — stub until LFO DSP */
+    int16_t lfo_depth[Z_MAX_TRACKS];  /* 0..100 */
+    int16_t adsr[Z_MAX_TRACKS][Z_NDEST][Z_NADSR];
 } settings_t;
 
 static settings_t set;
@@ -106,29 +111,40 @@ static void spoke_on_play(int playing)
 
 static float gain_now;
 static volatile uint16_t pend_mask;
-static volatile uint8_t pend_vel[Z_NVOICE];
+static volatile uint8_t pend_vel[Z_MAX_TRACKS];
 
 static void mark_dirty(void);
 static void settings_capture(void);
-/* app_say is provided below; declare for select_voice */
+/* app_say / int_text provided below; declare for track helpers */
 void app_say(const char *a, const char *b);
+static void int_text(int32_t v, char *b);
 
-static void queue_pend(int voice, float vel)
+static void queue_pend(int track, float vel)
 {
     int v = (int)(vel * 127.0f + 0.5f);
-    if (voice < 0 || voice >= Z_NVOICE) return;
+    if (track < 0 || track >= Z_MAX_TRACKS) return;
     if (v < 1) v = 1;
     if (v > 127) v = 127;
-    pend_vel[voice] = (uint8_t)v;
-    pend_mask |= (uint16_t)(1u << voice);
+    pend_vel[track] = (uint8_t)v;
+    pend_mask |= (uint16_t)(1u << track);
 }
 
 /* Track-1 voice: black keys left→right follow Z_DISPLAY_ORDER (10 voices). */
+static int cur_track(void)
+{
+    int t = (int)set.cur_track;
+    if (set.n_tracks < 1) set.n_tracks = 1;
+    if (set.n_tracks > Z_MAX_TRACKS) set.n_tracks = Z_MAX_TRACKS;
+    if (t < 0) t = 0;
+    if (t >= (int)set.n_tracks) t = (int)set.n_tracks - 1;
+    set.cur_track = (uint8_t)t;
+    return t;
+}
+
+/* Core ops use track index; drum *kind* is set.track_voice[track]. */
 static int cur_voice(void)
 {
-    int v = set.voice;
-    if (v < 0 || v >= Z_NVOICE) return Z_KICK;
-    return v;
+    return cur_track();
 }
 
 static int black_index(int key)
@@ -159,10 +175,14 @@ static const char *preset_say(int p)
 static void apply_preset(int p)
 {
     int n = PRESET_N;
+    int t;
     if (n < 1) n = 1;
     p = ((p % n) + n) % n;
+    t = cur_track();
+    set.track_engine[t] = (uint8_t)p;
     set.engine = (uint8_t)p;
     z_set_engine(p == ENGINE_FM ? ENGINE_FM : ENGINE_ANA);
+    z_voice_set_engine(t, p == ENGINE_FM ? Z_ENGINE_FM : Z_ENGINE_ANA);
     mark_dirty();
     app_say(preset_say(p), "");
 }
@@ -174,41 +194,136 @@ static void set_panel(uint8_t p)
     ui.redraw = 1;
 }
 
-static void arm_seq_voice(int v)
+static void sync_cur_from_track(void)
 {
-    int i;
-    z_lane_t L;
-    if (v < 0 || v >= Z_NVOICE) v = Z_KICK;
-    for (i = 0; i < Z_NVOICE; i++) {
-        z_lane_get(i, &L);
-        L.seq_on = (i == v) ? 1 : 0;
-        z_lane_set(i, &L);
-    }
-    set.voice = (int8_t)v;
+    int t = cur_track();
+    int kind = set.track_voice[t];
+    if (kind < 0 || kind >= Z_NVOICE) kind = Z_KICK;
+    set.track_voice[t] = (int8_t)kind;
+    set.voice = (int8_t)kind;
+    if (set.track_engine[t] >= PRESET_N) set.track_engine[t] = ENGINE_ANA;
+    set.engine = set.track_engine[t];
+    z_set_engine(set.engine == ENGINE_FM ? ENGINE_FM : ENGINE_ANA);
+    z_voice_set_engine(t, set.engine == ENGINE_FM ? Z_ENGINE_FM : Z_ENGINE_ANA);
+    if (z_track_kind(t) != kind)
+        z_track_set_kind(t, kind);
 }
 
-/* Black key: assign this sound to track 1. Pattern + playhead follow. */
-static void select_voice(int v)
+static void arm_tracks(void)
 {
-    int old;
-    if (v < 0 || v >= Z_NVOICE) return;
-    old = cur_voice();
-    if (v != old) {
-        settings_capture(); /* sync set.pat/k/n from core before move */
-        z_lane_retarget(old, v);
-        set.k[v] = set.k[old];
-        set.n[v] = set.n[old];
-        set.rot[v] = set.rot[old];
-        set.euc[v] = set.euc[old];
-        set.pat[v] = set.pat[old];
-        set.voice = (int8_t)v;
-    } else {
-        arm_seq_voice(v);
+    int t;
+    z_lane_t L;
+    sync_cur_from_track();
+    for (t = 0; t < Z_MAX_TRACKS; t++) {
+        z_lane_get(t, &L);
+        L.seq_on = (t < (int)set.n_tracks) ? 1 : 0;
+        z_lane_set(t, &L);
+        if (t < (int)set.n_tracks) {
+            int kind = set.track_voice[t];
+            int eng = set.track_engine[t];
+            if (kind < 0 || kind >= Z_NVOICE) kind = Z_KICK;
+            if (eng >= PRESET_N) eng = ENGINE_ANA;
+            if (z_track_kind(t) != kind)
+                z_track_set_kind(t, kind);
+            z_voice_set_engine(t, eng == ENGINE_FM ? Z_ENGINE_FM : Z_ENGINE_ANA);
+        }
     }
+}
+
+static void select_track(int t)
+{
+    char a[8];
+    if (set.n_tracks < 1) set.n_tracks = 1;
+    if (t < 0) t = (int)set.n_tracks - 1;
+    if (t >= (int)set.n_tracks) t = 0;
+    set.cur_track = (uint8_t)t;
+    arm_tracks();
     settings_capture();
     mark_dirty();
     ui.param_page = 0;
-    app_say(set.engine == ENGINE_FM ? "FM" : "ANA", voice_say(v));
+    ui.redraw = 1;
+    int_text((int32_t)set.cur_track + 1, a);
+    app_say("TRACK", a);
+}
+
+/* Black key: set this track's drum kind. Patterns stay on the track. */
+static void select_voice(int kind)
+{
+    int t;
+    if (kind < 0 || kind >= Z_NVOICE) return;
+    t = cur_track();
+    set.track_voice[t] = (int8_t)kind;
+    set.voice = (int8_t)kind;
+    z_track_set_kind(t, kind);
+    z_track_reset_sound(t);
+    z_voice_set_engine(t, set.track_engine[t] == ENGINE_FM ? Z_ENGINE_FM : Z_ENGINE_ANA);
+    arm_tracks();
+    settings_capture();
+    mark_dirty();
+    ui.param_page = 0;
+    app_say(set.engine == ENGINE_FM ? "FM" : "ANA", voice_say(kind));
+}
+
+static void tracks_add(void)
+{
+    int t;
+    char buf[8];
+    int kind;
+    if (set.n_tracks >= Z_MAX_TRACKS) {
+        app_say("TRACKS", "MAX");
+        return;
+    }
+    t = (int)set.n_tracks;
+    kind = (int)Z_DISPLAY_ORDER[t % Z_NVOICE];
+    set.track_voice[t] = (int8_t)kind;
+    set.track_engine[t] = ENGINE_ANA;
+    set.k[t] = 0;
+    set.n[t] = 16;
+    set.rot[t] = 0;
+    set.euc[t] = 1;
+    set.pat[t] = 0;
+    z_track_set_kind(t, kind);
+    z_track_reset_sound(t);
+    z_voice_set_engine(t, Z_ENGINE_ANA);
+    z_lane_set_euclid(t, 0, 16, 0);
+    {
+        z_lane_t L;
+        z_lane_get(t, &L);
+        L.seq_on = 1;
+        z_lane_set(t, &L);
+    }
+    set.n_tracks++;
+    set.cur_track = (uint8_t)t;
+    arm_tracks();
+    settings_capture();
+    mark_dirty();
+    int_text((int32_t)set.n_tracks, buf);
+    app_say("TRACKS", buf);
+}
+
+static void tracks_remove(void)
+{
+    char buf[8];
+    int last;
+    if (set.n_tracks <= 1) {
+        app_say("TRACKS", "1");
+        return;
+    }
+    last = (int)set.n_tracks - 1;
+    {
+        z_lane_t L;
+        z_lane_get(last, &L);
+        L.seq_on = 0;
+        z_lane_set(last, &L);
+    }
+    set.n_tracks--;
+    if (set.cur_track >= set.n_tracks)
+        set.cur_track = (uint8_t)(set.n_tracks - 1);
+    arm_tracks();
+    settings_capture();
+    mark_dirty();
+    int_text((int32_t)set.n_tracks, buf);
+    app_say("TRACKS", buf);
 }
 
 static void text_cat(char *d, const char *s)
@@ -259,7 +374,7 @@ void app_say(const char *a, const char *b)
 static void settings_capture(void)
 {
     int v, i;
-    for (v = 0; v < Z_NVOICE; v++) {
+    for (v = 0; v < Z_MAX_TRACKS; v++) {
         z_lane_t L;
         z_lane_get(v, &L);
         set.k[v] = L.k; set.n[v] = L.n; set.rot[v] = L.rotation; set.euc[v] = L.euclidean;
@@ -270,17 +385,25 @@ static void settings_capture(void)
     z_adsr_snapshot(set.adsr);
     set.bpm = (int16_t)z_bpm();
     set.swing = (int8_t)z_swing();
-    /* voice + engine are UI state — leave them */
+    /* track_voice / track_engine / mode are UI state — leave them */
 }
 
 static void settings_defaults(void)
 {
-    int v, i;
+    int v, i, t;
     set.magic = SET_MAGIC;
     set.bpm = 120; set.swing = 0; set.voice = Z_KICK; set.mode = MODE_SEQ;
     set.engine = ENGINE_ANA;
-    for (v = 0; v < Z_NVOICE; v++) {
+    set.n_tracks = 1;
+    set.cur_track = 0;
+    for (t = 0; t < Z_MAX_TRACKS; t++) {
+        set.track_voice[t] = (int8_t)Z_DISPLAY_ORDER[t % Z_NVOICE];
+        set.track_engine[t] = ENGINE_ANA;
+    }
+    set.track_voice[0] = Z_KICK;
+    for (v = 0; v < Z_MAX_TRACKS; v++) {
         z_lane_t L;
+        z_track_set_kind(v, set.track_voice[v]);
         z_lane_get(v, &L);
         set.k[v] = L.k; set.n[v] = L.n; set.rot[v] = L.rotation; set.euc[v] = L.euclidean;
         set.pat[v] = z_pattern()[v];
@@ -295,22 +418,36 @@ static void settings_defaults(void)
 static void settings_apply(void)
 {
     int v, i;
-    uint32_t words[Z_NVOICE];
+    uint32_t words[Z_MAX_TRACKS];
     z_set_bpm(set.bpm);
     z_set_swing(set.swing);
+    if (set.n_tracks < 1 || set.n_tracks > Z_MAX_TRACKS) set.n_tracks = 1;
+    if (set.cur_track >= set.n_tracks) set.cur_track = 0;
     if (set.voice < 0 || set.voice >= Z_NVOICE) set.voice = Z_KICK;
     if (set.engine >= PRESET_N) set.engine = ENGINE_ANA;
-    z_set_engine(set.engine);
-    for (v = 0; v < Z_NVOICE; v++) words[v] = set.pat[v];
+    if (set.track_voice[0] < 0 || set.track_voice[0] >= Z_NVOICE)
+        set.track_voice[0] = set.voice;
+    for (v = 0; v < Z_MAX_TRACKS; v++) {
+        int kind = set.track_voice[v];
+        int eng = set.track_engine[v];
+        if (kind < 0 || kind >= Z_NVOICE) kind = Z_KICK;
+        if (eng >= PRESET_N) eng = ENGINE_ANA;
+        set.track_voice[v] = (int8_t)kind;
+        set.track_engine[v] = (uint8_t)eng;
+        z_track_set_kind(v, kind);
+        z_voice_set_engine(v, eng == ENGINE_FM ? Z_ENGINE_FM : Z_ENGINE_ANA);
+        words[v] = set.pat[v];
+    }
+    sync_cur_from_track();
     z_pattern_set(words);
-    for (v = 0; v < Z_NVOICE; v++) {
+    for (v = 0; v < Z_MAX_TRACKS; v++) {
         if (set.euc[v])
             z_lane_set_euclid(v, set.k[v], set.n[v], set.rot[v]);
         for (i = 0; i < z_param_count(v); i++)
             z_param_set(v, i, set.params[v][i]);
     }
     z_adsr_restore(set.adsr);
-    arm_seq_voice(set.voice);
+    arm_tracks();
 }
 
 static void settings_load(void)
@@ -325,7 +462,7 @@ static void settings_load(void)
         set = tmp;
         if (set.voice < 0 || set.voice >= Z_NVOICE) set.voice = Z_KICK;
         if (set.engine >= PRESET_N) set.engine = ENGINE_ANA;
-        for (v = 0; v < Z_NVOICE; v++) {
+        for (v = 0; v < Z_MAX_TRACKS; v++) {
             if (set.lfo_rate[v] < 1 || set.lfo_rate[v] > 100) set.lfo_rate[v] = 50;
             if (set.lfo_depth[v] < 0 || set.lfo_depth[v] > 100) set.lfo_depth[v] = 0;
         }
@@ -377,7 +514,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     midi_in();
     mask = pend_mask;
     pend_mask = 0;
-    for (i = 0; i < (uint32_t)Z_NVOICE; i++) {
+    for (i = 0; i < (uint32_t)Z_MAX_TRACKS; i++) {
         if (mask & (1u << i))
             z_trigger((int)i, (float)pend_vel[i] / 127.0f);
     }
@@ -680,7 +817,7 @@ static void draw_lfo(void)
 static void draw_edit(void)
 {
     char title[24] = "";
-    text_cat(title, voice_say(cur_voice()));
+    text_cat(title, voice_say(set.voice));
     draw_param_grid(cur_voice(), title);
 }
 
@@ -822,7 +959,8 @@ static void draw(void)
         int32_t lx;
         cv_begin(240, 240, bg);
         draw_euclid_geometry(n, mask, z_playing() ? step : -1, (int)set.rot[v]);
-        cv_text(224, 4, &FONT_B, "1", ink);
+        int_text((int32_t)set.cur_track + 1, t);
+        cv_text((t[1] == 0) ? 228 : 220, 4, &FONT_B, t, ink);
         int_text(n, t);
         /* right-align length roughly: 1 digit → x≈228, 2 → x≈220 */
         lx = (t[1] == 0) ? 228 : 220;
@@ -851,16 +989,32 @@ static void draw(void)
     cv_blit(0, 0);
 
     cv_begin(240, 200, bg);
-    cv_text(8, 8, &FONT_B, "LIVE", ink);
-    cv_text(8, 32, &FONT_XS, preset_say(set.engine), muted);
-    cv_text(8, 48, &FONT_XS, voice_say(v), accent);
-    cv_text(8, 64, &FONT_XS, "PRESET=engine  ENV/LFO/EDIT", muted);
     {
-        char line[40] = "E(";
-        int_text(set.k[v], t); text_cat(line, t); text_cat(line, ",");
-        int_text(n, t); text_cat(line, t); text_cat(line, ") rot ");
-        int_text(set.rot[v], t); text_cat(line, t);
-        cv_text(8, 96, &FONT_B, line, accent);
+        char line[40] = "TRACKS ";
+        int tix, y;
+        int_text((int32_t)set.n_tracks, t); text_cat(line, t);
+        text_cat(line, "/");
+        int_text((int32_t)Z_MAX_TRACKS, t); text_cat(line, t);
+        cv_text(8, 6, &FONT_B, line, ink);
+        cv_text(8, 26, &FONT_XS, "OCT+/- count  ALGO select", muted);
+        y = 48;
+        for (tix = 0; tix < (int)set.n_tracks && tix < Z_MAX_TRACKS; tix++) {
+            int tv = set.track_voice[tix];
+            int eng = set.track_engine[tix];
+            char row[40];
+            uint16_t col = (tix == (int)set.cur_track) ? accent : muted;
+            row[0] = 0;
+            if (tix == (int)set.cur_track) text_cat(row, "> ");
+            else text_cat(row, "  ");
+            int_text((int32_t)tix + 1, t); text_cat(row, t);
+            text_cat(row, " ");
+            text_cat(row, voice_say(tv));
+            text_cat(row, " ");
+            text_cat(row, eng == ENGINE_FM ? "FM" : "ANA");
+            cv_text(8, y, &FONT_XS, row, col);
+            y += 16;
+            if (y > 180) break;
+        }
     }
     cv_blit(0, 40);
 }
@@ -926,7 +1080,7 @@ static void apply_track_euclid(void)
 {
     int v = cur_voice();
     z_lane_set_euclid(v, set.k[v], set.n[v], set.rot[v]);
-    arm_seq_voice(v);
+    arm_tracks();
     settings_capture();
 }
 
@@ -973,30 +1127,30 @@ static void input(void)
             set_panel(PANEL_MAIN);
             set.mode = set.mode == MODE_LIVE ? MODE_SEQ : MODE_LIVE;
             mark_dirty();
-            app_say(set.mode == MODE_SEQ ? "SEQ" : "LIVE", voice_say(cur_voice()));
+            app_say(set.mode == MODE_SEQ ? "SEQ" : "LIVE", voice_say(set.voice));
             break;
         case B_ENV:
             if (ui.panel == PANEL_ENV) {
                 set_panel(PANEL_MAIN);
-                app_say(set.mode == MODE_SEQ ? "SEQ" : "LIVE", voice_say(cur_voice()));
+                app_say(set.mode == MODE_SEQ ? "SEQ" : "LIVE", voice_say(set.voice));
             } else {
                 set_panel(PANEL_ENV);
-                app_say("ENV", voice_say(cur_voice()));
+                app_say("ENV", voice_say(set.voice));
             }
             break;
         case B_LFO:
             if (ui.panel == PANEL_LFO) {
                 set_panel(PANEL_MAIN);
-                app_say(set.mode == MODE_SEQ ? "SEQ" : "LIVE", voice_say(cur_voice()));
+                app_say(set.mode == MODE_SEQ ? "SEQ" : "LIVE", voice_say(set.voice));
             } else {
                 set_panel(PANEL_LFO);
-                app_say("LFO", voice_say(cur_voice()));
+                app_say("LFO", voice_say(set.voice));
             }
             break;
         case B_GLO:
             z_clear();
             z_lane_set_euclid(v, 0, set.n[v] ? set.n[v] : 16, 0);
-            arm_seq_voice(v);
+            arm_tracks();
             settings_capture();
             mark_dirty();
             app_say("CLEAR", voice_say(v));
@@ -1004,14 +1158,16 @@ static void input(void)
         case B_EDIT:
             if (ui.panel == PANEL_EDIT) {
                 set_panel(PANEL_MAIN);
-                app_say(set.mode == MODE_SEQ ? "SEQ" : "LIVE", voice_say(cur_voice()));
+                app_say(set.mode == MODE_SEQ ? "SEQ" : "LIVE", voice_say(set.voice));
             } else {
                 set_panel(PANEL_EDIT);
-                app_say("EDIT", voice_say(cur_voice()));
+                app_say("EDIT", voice_say(set.voice));
             }
             break;
         case B_OCTDN:
-            if (set.mode == MODE_SEQ && !z_playing()) {
+            if (set.mode == MODE_LIVE && ui.panel == PANEL_MAIN) {
+                tracks_remove();
+            } else if (set.mode == MODE_SEQ && !z_playing()) {
                 int n = set.n[v] ? set.n[v] : 16;
                 if (n > 16) {
                     ui.step_page = 0;
@@ -1021,7 +1177,9 @@ static void input(void)
             }
             break;
         case B_OCTUP:
-            if (set.mode == MODE_SEQ && !z_playing()) {
+            if (set.mode == MODE_LIVE && ui.panel == PANEL_MAIN) {
+                tracks_add();
+            } else if (set.mode == MODE_SEQ && !z_playing()) {
                 int n = set.n[v] ? set.n[v] : 16;
                 if (n > 16) {
                     ui.step_page = 1;
@@ -1128,7 +1286,7 @@ static void input(void)
             break;
         }
         case EN_ALGO:
-            app_say("TRACK", "1");
+            select_track((int)set.cur_track + (int)e);
             break;
         case EN_K1: {
             int n = set.n[v] ? set.n[v] : 16;
@@ -1183,7 +1341,10 @@ static void input(void)
             bled |= 1u << B_LFO;
         if (ui.panel == PANEL_EDIT)
             bled |= 1u << B_EDIT;
-        if (set.mode == MODE_SEQ && (set.n[cur_voice()] ? set.n[cur_voice()] : 16) > 16) {
+        if (set.mode == MODE_LIVE && ui.panel == PANEL_MAIN) {
+            if (set.n_tracks > 1) bled |= 1u << B_OCTDN;
+            if (set.n_tracks < Z_MAX_TRACKS) bled |= 1u << B_OCTUP;
+        } else if (set.mode == MODE_SEQ && (set.n[cur_voice()] ? set.n[cur_voice()] : 16) > 16) {
             if (step_page_now() == 1)
                 bled |= 1u << B_OCTUP;
             else
@@ -1229,6 +1390,8 @@ int app_expect(const char *what, int *got)
     if (!strcmp(what, "bpm")) { *got = z_bpm(); return 1; }
     if (!strcmp(what, "voice")) { *got = set.voice; return 1; }
     if (!strcmp(what, "engine")) { *got = set.engine; return 1; }
+    if (!strcmp(what, "ntracks")) { *got = set.n_tracks; return 1; }
+    if (!strcmp(what, "track")) { *got = set.cur_track; return 1; }
     if (!strcmp(what, "playing")) { *got = z_playing(); return 1; }
     if (!strcmp(what, "dirty")) { *got = set_dirty; return 1; }
     if (!strcmp(what, "mode")) { *got = set.mode; return 1; }
