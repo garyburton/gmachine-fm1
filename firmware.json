@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "id": "gmachine",
+  "name": "gmachine-fm1",
+  "author": "Gary Burton",
+  "license": "MPL-2.0",
+  "tagline": "Euclidean drum machine for the M-VAVE FM-1",
+  "description": "A pocket Euclidean drum machine for the FM-1: 10 synthesized voices (from zoomy-fm1), per-voice E(k,n)+rotation patterns, swing, LIVE/GRID editing. No sample packs.",
+  "tags": ["drum-machine", "sequencer"],
+  "install": "https://garyburton.github.io/gmachine-fm1/install/",
+  "site": "https://garyburton.github.io/gmachine-fm1/",
+  "source": "https://github.com/garyburton/gmachine-fm1",
+  "screenshot": "docs/img/screen-main.png",
+  "hardware": {
+    "models": ["FM-1"],
+    "flash": ["856014", "B36014"],
+    "features": ["usb-audio-in", "usb-audio-out", "velocity", "pressure", "screen-reader", "companion"]
+  },
+  "credits": "Built on fm1-base (Charles Vestal) and felucca-bsp; synth drum voices from zoomy-fm1."
+}

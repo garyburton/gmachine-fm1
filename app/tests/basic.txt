@@ -1,0 +1,36 @@
+# Host-simulator smoke script for Gmachine
+wait 600
+shot boot.png
+expect bpm 120
+tap PLAY
+wait 50
+expect playing 1
+tap PLAY
+wait 50
+expect playing 0
+turn SELECT 4
+wait 30
+expect bpm 124
+expect dirty 1
+turn ALGO 1
+wait 30
+expect voice 1
+tap SEQ
+wait 30
+expect mode 1
+tap SAVE
+wait 30
+expect dirty 0
+expect store_writes 1
+reboot
+wait 600
+expect bpm 124
+expect voice 1
+wav kick.wav
+tap PLAY
+wait 400
+wavstop
+expect peak_db_min -40
+tap PLAY
+wait 50
+expect playing 0

@@ -1,0 +1,19 @@
+# Gmachine build settings (fm1-base tools/build.py)
+name = "GMACHINE"
+id_prefix = "FM-1_43"          # verify against Firmware Hub before first public release
+usb_manufacturer = "gmachine-fm1"
+usb_product = "GMACHINE FM-1"
+o2 = []                        # DSP is #included by app.c (unity build)
+words = "words.tsv"
+companion = true
+# No BLE/WiFi in v1 — smaller image until the synth is hardware-proven.
+tagline = "Euclidean drum machine for the M-VAVE FM-1"
+repo = "https://github.com/garyburton/gmachine-fm1"
+licence = "MPL-2.0"
+credits = "Built on fm1-base (Charles Vestal) and felucca-bsp; synth drum voices from zoomy-fm1."
+author = "Gary Burton"
+description = "A pocket Euclidean drum machine for the FM-1: 10 synthesized voices (from zoomy-fm1), per-voice E(k,n)+rotation patterns, swing, LIVE/GRID editing. No sample packs."
+tags = ["drum-machine", "sequencer"]
+install = "https://garyburton.github.io/gmachine-fm1/install/"
+site = "https://garyburton.github.io/gmachine-fm1/"
+screenshot = "docs/img/screen-main.png"
