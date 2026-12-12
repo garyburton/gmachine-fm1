@@ -98,10 +98,24 @@ static void arm_seq_voice(int v)
     set.voice = (int8_t)v;
 }
 
+/* Black key: assign this sound to track 1. Pattern + playhead follow. */
 static void select_voice(int v)
 {
+    int old;
     if (v < 0 || v >= Z_NVOICE) return;
-    arm_seq_voice(v);
+    old = cur_voice();
+    if (v != old) {
+        settings_capture(); /* sync set.pat/k/n from core before move */
+        z_lane_retarget(old, v);
+        set.k[v] = set.k[old];
+        set.n[v] = set.n[old];
+        set.rot[v] = set.rot[old];
+        set.euc[v] = set.euc[old];
+        set.pat[v] = set.pat[old];
+        set.voice = (int8_t)v;
+    } else {
+        arm_seq_voice(v);
+    }
     settings_capture();
     mark_dirty();
     app_say(set.engine == ENGINE_FM ? "FM" : "ANA", voice_say(v));

@@ -72,6 +72,9 @@ int  z_lane_set(int voice, const z_lane_t *cfg);
 void z_lane_set_euclid(int voice, uint8_t k, uint8_t n, uint8_t rotation);
 int  z_lane_step_hit(int voice, int step);
 int  z_lane_current_step(int voice);    /* last fired step in this lane's cycle */
+/* Move the track pattern + playhead from one voice onto another (v1: one
+ * sequenced track, black keys retarget which sound it plays). */
+void z_lane_retarget(int from_voice, int to_voice);
 
 #define Z_PARAM_MAX 8
 typedef struct {

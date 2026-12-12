@@ -237,8 +237,7 @@ void z_clear(void)
     for (v = 0; v < Z_NVOICE; v++) {
         z_pat[v] = 0;
         z_lanes[v].k = 0; z_lanes[v].euclidean = 1;
-        if (v == Z_KICK) z_lanes[v].seq_on = 1;
-        else z_lanes[v].seq_on = 0;
+        z_lanes[v].seq_on = 0; /* caller re-arms the selected track voice */
     }
 }
 
@@ -286,6 +285,31 @@ int z_lane_current_step(int voice)
 {
     if (voice < 0 || voice >= Z_NVOICE) return -1;
     return z_lane_disp[voice];
+}
+
+void z_lane_retarget(int from_voice, int to_voice)
+{
+    z_lane_t L;
+    int i;
+    if (from_voice < 0 || from_voice >= Z_NVOICE) return;
+    if (to_voice < 0 || to_voice >= Z_NVOICE) return;
+    if (from_voice == to_voice) {
+        for (i = 0; i < Z_NVOICE; i++)
+            z_lanes[i].seq_on = (i == to_voice) ? 1 : 0;
+        return;
+    }
+    /* Copy track pattern + euclid params onto the new voice. */
+    L = z_lanes[from_voice];
+    L.seq_on = 1;
+    z_lanes[to_voice] = L;
+    z_pat[to_voice] = z_pat[from_voice];
+    if (L.euclidean)
+        z_apply_lane(to_voice);
+    /* Keep the playhead so the groove doesn't restart. */
+    z_lane_pos[to_voice] = z_lane_pos[from_voice];
+    z_lane_disp[to_voice] = z_lane_disp[from_voice];
+    for (i = 0; i < Z_NVOICE; i++)
+        z_lanes[i].seq_on = (i == to_voice) ? 1 : 0;
 }
 
 int z_param_count(int voice)

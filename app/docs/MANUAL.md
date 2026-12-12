@@ -27,7 +27,7 @@ Back up flash with M-Flasher first. Never erase `0x0–0x3FFF`.
 | SAVE | store settings |
 | OCT− / OCT+ | when stopped and **n>16**: step page 1 / page 2 |
 | ALGO | track (v1: track 1 only) |
-| Black keys | drum voice select + audition (LED sticky) |
+| Black keys | assign drum voice to track 1 + audition (LED sticky; pattern follows) |
 | White keys | audition current voice; SEQ LEDs = step bank |
 
 ### Black keys (left → right)
