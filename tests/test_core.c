@@ -1,4 +1,4 @@
-/* Host unit tests for gmachine core (Euclidean + zoomy synth voices). */
+/* Host unit tests for gmachine core (Euclidean + kick track sequencer). */
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -46,7 +46,6 @@ static void test_rotation(void)
     uint32_t base = 0, rot = 0;
     eu_pattern(&base, 16, 4, 0);
     eu_pattern(&rot, 16, 4, 4);
-    /* left-rotate by 4: bit s of rot = bit (s+4)%16 of base */
     {
         uint32_t expect_m = 0;
         int s;
@@ -65,20 +64,34 @@ static void test_lanes_and_render(void)
     expect(z_lane_step_hit(Z_KICK, 0) == 1, "kick hits step 0");
     expect(z_lane_step_hit(Z_KICK, 4) == 1, "kick hits step 4");
     expect(z_lane_step_hit(Z_KICK, 1) == 0, "kick misses step 1");
-    expect(z_lane_step_hit(Z_SNARE, 4) == 1, "snare hits step 4 (rot 4)");
-    expect(z_lane_step_hit(Z_CLOSED_HAT, 0) == 1, "chat hits step 0");
-    expect(z_lane_step_hit(Z_CLOSED_HAT, 1) == 0, "chat misses step 1 for E(8,16)");
+    expect(z_lane_step_hit(Z_SNARE, 0) == 0, "snare not sequenced by default");
 
     z_trigger(Z_KICK, 1.0f);
-    for (i = 0; i < 2205; i++) { /* 50 ms */
+    for (i = 0; i < 2205; i++) {
         float s = z_render_one();
         float a = s < 0 ? -s : s;
         if (a > peak) peak = a;
     }
     expect(peak > 0.05f, "kick peak > 0.05 within 50ms");
 
+    /* FM engine kick should also speak */
+    {
+        float fm_peak = 0.0f;
+        z_silence();
+        z_set_engine(Z_ENGINE_FM);
+        expect(z_engine() == Z_ENGINE_FM, "engine FM");
+        z_trigger(Z_KICK, 1.0f);
+        for (i = 0; i < 2205; i++) {
+            float s = z_render_one();
+            float a = s < 0 ? -s : s;
+            if (a > fm_peak) fm_peak = a;
+        }
+        expect(fm_peak > 0.05f, "FM kick peak > 0.05");
+        z_set_engine(Z_ENGINE_ANA);
+    }
+
     z_silence();
-    for (i = 0; i < 88200; i++) { /* 2 s */
+    for (i = 0; i < 88200; i++) {
         float s = z_render_one();
         expect(isfinite(s), "finite after silence");
         if (!isfinite(s)) break;
@@ -89,9 +102,7 @@ static void test_lanes_and_render(void)
 static void test_sequencer(void)
 {
     int i, hits = 0;
-    float step = 44100.0f * 60.0f / 120.0f / 4.0f; /* 5512.5 */
-    /* First sample fires step 0 immediately; after N more step periods we
-     * are on step N. Render just under 8 periods after the first fire. */
+    float step = 44100.0f * 60.0f / 120.0f / 4.0f;
     z_init(44100.0f, 2u);
     z_set_bpm(120);
     z_set_playing(1);
@@ -101,7 +112,6 @@ static void test_sequencer(void)
     z_set_playing(0);
     expect(z_current_step() == -1, "stop clears step");
 
-    /* count kick hits over exactly one bar (16 step fires: 0..15) */
     z_init(44100.0f, 3u);
     z_set_bpm(120);
     z_set_playing(1);
@@ -113,19 +123,51 @@ static void test_sequencer(void)
                 hits++;
         }
     }
-    expect(hits == 4, "E(4,16) fires 4 kicks per bar");
+    expect(hits == 4, "E(4,16) fires 4 kicks per 16 ticks");
+}
+
+static void test_independent_length(void)
+{
+    /* E(2,5)=10100 — over 10 free-running 16ths: hits on ticks 0,2,5,7 → 4 */
+    int i, hits = 0;
+    float step = 44100.0f * 60.0f / 120.0f / 4.0f;
+    z_init(44100.0f, 4u);
+    z_lane_set_euclid(Z_KICK, 2, 5, 0);
+    {
+        z_lane_t L;
+        z_lane_get(Z_KICK, &L);
+        L.seq_on = 1;
+        z_lane_set(Z_KICK, &L);
+    }
+    expect(z_lane_step_hit(Z_KICK, 0) == 1, "E(2,5) step0");
+    expect(z_lane_step_hit(Z_KICK, 1) == 0, "E(2,5) step1");
+    expect(z_lane_step_hit(Z_KICK, 2) == 1, "E(2,5) step2");
+    z_set_bpm(120);
+    z_set_playing(1);
+    for (i = 0; i < (int)(step * 9.0f + 100.0f); i++) {
+        int prev = z_lane_current_step(Z_KICK);
+        z_render_one();
+        if (z_lane_current_step(Z_KICK) != prev && z_lane_current_step(Z_KICK) >= 0) {
+            if (z_lane_step_hit(Z_KICK, z_lane_current_step(Z_KICK)))
+                hits++;
+        }
+    }
+    expect(hits == 4, "E(2,5) fires 4 kicks over 10 ticks (independent loop)");
+    expect(z_global_tick() == 10, "global tick advanced 10");
 }
 
 static void test_determinism(void)
 {
-    float a[1024], b[1024];
-    z_init(44100.0f, 42u);
-    z_set_playing(1);
-    z_render_samples(a, 1024);
-    z_init(44100.0f, 42u);
-    z_set_playing(1);
-    z_render_samples(b, 1024);
-    expect(memcmp(a, b, sizeof a) == 0, "identical seed → identical audio");
+    float a[256], b[256];
+    int i;
+    z_init(44100.0f, 99u);
+    z_trigger(Z_KICK, 0.8f);
+    for (i = 0; i < 256; i++) a[i] = z_render_one();
+    z_init(44100.0f, 99u);
+    z_trigger(Z_KICK, 0.8f);
+    for (i = 0; i < 256; i++) b[i] = z_render_one();
+    for (i = 0; i < 256; i++)
+        expect(a[i] == b[i], "deterministic kick render");
 }
 
 int main(void)
@@ -135,9 +177,10 @@ int main(void)
     test_rotation();
     test_lanes_and_render();
     test_sequencer();
+    test_independent_length();
     test_determinism();
     if (fails) {
-        printf("%d FAIL(s)\n", fails);
+        printf("%d FAIL(S)\n", fails);
         return 1;
     }
     printf("PASS\n");

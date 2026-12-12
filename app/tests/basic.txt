@@ -1,7 +1,18 @@
-# Host-simulator smoke script for Gmachine
+# Host-simulator smoke script for Gmachine (Euclidean SEQ UI)
 wait 600
 shot boot.png
 expect bpm 120
+expect mode 1
+expect k 4
+expect n 16
+expect voice 0
+expect engine 0
+tap LFO
+wait 30
+expect engine 1
+tap ENV
+wait 30
+expect engine 0
 tap PLAY
 wait 50
 expect playing 1
@@ -12,20 +23,35 @@ turn SELECT 4
 wait 30
 expect bpm 124
 expect dirty 1
-turn ALGO 1
+turn K1 -1
 wait 30
-expect voice 1
-tap SEQ
+expect k 3
+turn K2 -4
 wait 30
-expect mode 1
+expect n 12
 tap SAVE
 wait 30
 expect dirty 0
 expect store_writes 1
+# step-page bank: n>16 → page 2 while stopped via OCT+
+turn K2 20
+wait 30
+expect n 32
+expect page 0
+tap OCT+
+wait 30
+expect page 1
+tap OCT-
+wait 30
+expect page 0
 reboot
 wait 600
 expect bpm 124
-expect voice 1
+expect k 3
+expect n 12
+expect mode 1
+expect page 0
+expect engine 0
 wav kick.wav
 tap PLAY
 wait 400

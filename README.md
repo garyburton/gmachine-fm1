@@ -4,15 +4,14 @@ Euclidean drum machine for the **M-VAVE FM-1**, built on
 [**fm1-base**](https://github.com/charlesvestal/fm1-base)
 (`base/`, git submodule).
 
-**First features:** 10 synthesized drum voices (DSP taken from
-[zoomy-fm1](https://github.com/garyburton/zoomy-fm1) — **no samples or kits**)
-plus a per-voice Euclidean sequencer `E(k,n)` with rotation and swing.
+**Current:** Euclidean SEQ + dual drum engines (ENV Analogue / LFO FM),
+black-key voice select. DSP from [zoomy-fm1](https://github.com/garyburton/zoomy-fm1)
+Tone.js recipes (Analogue) plus a dedicated 2-op FM set — **no samples**.
 
-> **Status:** host tests + device `0.1.0` package + web emu built.
-> Live site: <https://garyburton.github.io/gmachine-fm1/>
-> (emu: <https://garyburton.github.io/gmachine-fm1/emu/>).
-> **Not flashed to hardware yet.** Before any install: full flash backup
-> with M-Flasher; never erase `0x0–0x3FFF`.
+> **Status:** `0.3.1` on Pages. Host tests green.
+> Live: <https://garyburton.github.io/gmachine-fm1/> ·
+> emu <https://garyburton.github.io/gmachine-fm1/emu/>.
+> **Not flashed.** Before install: M-Flasher backup; never erase `0x0–0x3FFF`.
 
 ## Build & test
 
@@ -31,16 +30,19 @@ tests/run_tests.sh                     # core unit tests (+ host sim if ready)
 |---|---|
 | **PLAY** | run / stop |
 | **SELECT** | BPM |
-| **ALGO** | selected voice |
-| **PRESET / K1** | Euclidean *k* (pulses) |
-| **K2** | *n* (steps, ≤16 in v1) |
+| **SEQ** | LIVE ↔ SEQ (Euclidean geometry) |
+| **ENV** | Analogue engine |
+| **LFO** | FM engine |
+| **K1** | pulses *k* |
+| **K2** | length / total steps *n* (1–32) |
 | **K3** | rotation |
 | **K4** | swing |
-| **SEQ** | LIVE ↔ GRID |
-| **EDIT** | re-roll Euclidean for voice |
+| **EDIT** | reset current voice → E(4,16) |
 | **GLO** | clear |
 | **SAVE** | store settings |
-| Keys | LIVE: pads 0–9 · GRID: toggle steps |
+| **OCT±** | step page when n>16 (stopped) |
+| Blacks | voice select (sticky LED) |
+| Whites | audition / SEQ step bank |
 
 ## Layout
 

@@ -9,6 +9,8 @@
 #define APP_SPLASH_RGB RGB(40, 180, 120)
 #define APP_BLOCK 256u
 #define APP_TOUCH
+/* Full-screen SEQ geometry needs a 240×240 canvas (default gfx is 240×144 and silently clips). */
+#define APP_CANVAS_PX (240u * 240u)
 
 enum { OBJ_SETTINGS, OBJ_PANEL, OBJ_NOBJ };
 #define APP_STORE_MAP {0xFC000u, 0xDC000u}

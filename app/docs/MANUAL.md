@@ -15,21 +15,43 @@ Back up flash with M-Flasher first. Never erase `0x0–0x3FFF`.
 |---|---|
 | PLAY | run / stop |
 | SELECT | BPM |
-| ALGO | selected voice |
-| PRESET / K1 | Euclidean k (pulses) |
-| K2 | n (steps, ≤16) |
+| SEQ | LIVE ↔ SEQ (Euclidean geometry) |
+| ENV | **Analogue** engine (LED sticky) |
+| LFO | **FM** engine (LED sticky) |
+| K1 | pulses **k** |
+| K2 | length / total steps **n** (1–32) |
 | K3 | rotation |
 | K4 | swing |
-| SEQ | LIVE ↔ GRID |
-| EDIT | re-roll Euclidean for voice |
-| GLO | clear |
+| EDIT | reset current voice to E(4,16) |
+| GLO | clear current voice pattern |
 | SAVE | store settings |
-| Keys | LIVE: pads · GRID: toggle steps |
+| OCT− / OCT+ | when stopped and **n>16**: step page 1 / page 2 |
+| ALGO | track (v1: track 1 only) |
+| Black keys | drum voice select + audition (LED sticky) |
+| White keys | audition current voice; SEQ LEDs = step bank |
+
+### Black keys (left → right)
+
+Kick · Snare · CH · OH · Tom L · Tom M · Tom H · Crash · Ride · Clap  
+(11th black unused)
+
+## Sequencer
+
+v1 is **one track**. The SEQ screen draws Euclidean geometry for the **selected
+voice**. Track length **n** is that voice’s loop — free-running clock, no shared
+bar gaps.
+
+When **n > 16**, whites are a bank: page 1 = 0–15, page 2 = 16…n−1. Playing
+auto-follows the playhead; stopped uses OCT± (**OCT−** / **OCT+** LEDs). Hits
+bright; empty in-range steps dim.
 
 ## Sound
 
-Ten synthesized voices from zoomy-fm1. No sample packs.
+Two engines (ENV / LFO):
 
-## MIDI in
+- **Analogue** — Tone.js / zoomy recipes: MembraneSynth kick/toms, NoiseSynth
+  snare/hats, MetalSynth stand-in crash, 2-op FM ride.
+- **FM** — dedicated 2-op FM set (MetalSynth-ish hats/cymbals; FM membrane
+  kicks/toms; FM+noise snare/clap).
 
-GM map: 36 kick, 38/40 snare, 42/46 hats, 45/48/50 toms, 49 crash, 51 ride, 39 extra.
+No samples. Voices: kick, snare, hats, toms, crash, ride, clap.

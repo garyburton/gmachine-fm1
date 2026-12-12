@@ -34,34 +34,44 @@ extern const uint8_t Z_DISPLAY_ORDER[Z_NVOICE];
 #define Z_BPM_MIN 40
 #define Z_BPM_MAX 250
 
+enum { Z_ENGINE_ANA = 0, Z_ENGINE_FM = 1 };
+
 void z_init(float sample_rate_hz, uint32_t seed);
 void z_set_bpm(int bpm);
 int z_bpm(void);
 void z_set_swing(int percent);          /* 0..50, delays odd 16ths */
 int z_swing(void);
+void z_set_engine(int engine);          /* Z_ENGINE_ANA or Z_ENGINE_FM */
+int z_engine(void);
 
 void z_set_playing(int on);
 int z_playing(void);
-int z_current_step(void);               /* last step fired, -1 stopped */
+int z_current_step(void);               /* track-0 (kick) display step, -1 stopped */
+uint32_t z_global_tick(void);           /* free-running 16th count while playing */
 
-/* pattern bits: bit s of word v = step s of voice v has a hit (16-step grid) */
-const uint16_t *z_pattern(void);
-void z_pattern_set(const uint16_t words[Z_NVOICE]);
+/* Pattern bits: bit s of mask = step s has a hit. n may be 1..Z_MAX_STEPS.
+ * Each lane loops on its own n — no shared bar length / no gaps. */
+const uint32_t *z_pattern(void);
+uint32_t z_lane_mask(int voice);
+void z_pattern_set(const uint32_t words[Z_NVOICE]);
 void z_toggle(int voice, int step);
 void z_clear(void);
 
-/* Euclidean per-voice lane: k pulses over n steps, with rotation. */
+/* Euclidean per-voice lane: k pulses over n steps, with rotation.
+ * n is also the lane's loop length (independent of other lanes). */
 typedef struct {
     uint8_t k;
     uint8_t n;
     uint8_t rotation;
     uint8_t euclidean;  /* 1 = from eu_pattern, 0 = manual */
+    uint8_t seq_on;     /* 1 = this lane is driven by the sequencer */
 } z_lane_t;
 
 void z_lane_get(int voice, z_lane_t *out);
 int  z_lane_set(int voice, const z_lane_t *cfg);
 void z_lane_set_euclid(int voice, uint8_t k, uint8_t n, uint8_t rotation);
 int  z_lane_step_hit(int voice, int step);
+int  z_lane_current_step(int voice);    /* last fired step in this lane's cycle */
 
 #define Z_PARAM_MAX 8
 typedef struct {

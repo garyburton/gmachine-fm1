@@ -1,22 +1,25 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Gary Burton */
 /* Gmachine: Euclidean drum machine on fm1-base.
- * PLAY run/stop · SELECT BPM · ALGO voice · PRESET/K1 k · K2 n · K3 rot · K4 swing
- * SEQ LIVE↔GRID · EDIT re-roll Euclid · GLO clear · SAVE store · keys pads/steps */
+ * PLAY run/stop · SELECT BPM · SEQ Euclidean geometry (track 1)
+ * ENV = Analogue engine · LFO = FM engine (LEDs sticky)
+ * Black keys = drum voice (Kick…Ride), sticky LED · whites = step bank / audition
+ * K1 = pulses (k) · K2 = length n · K3 = rotation · K4 = swing */
 #include "fastmath.h"
 #include "gm_core.c"
 #include "euclid.c"
 #include "touch.h"
 
-#define SET_MAGIC 0x474D3031u /* GM01 */
+#define SET_MAGIC 0x474D3033u /* GM03 — engine + black-key voice select */
+enum { ENGINE_ANA = 0, ENGINE_FM = 1 };
 typedef struct {
     uint32_t magic;
     int16_t bpm;
     int8_t swing;
-    int8_t voice;
-    uint8_t mode;
-    uint8_t rsv;
-    uint16_t pat[Z_NVOICE];
+    int8_t voice;           /* Z_* drum voice for track 1 */
+    uint8_t mode;           /* LIVE or SEQ */
+    uint8_t engine;         /* ENGINE_ANA or ENGINE_FM */
+    uint32_t pat[Z_NVOICE];
     uint8_t k[Z_NVOICE], n[Z_NVOICE], rot[Z_NVOICE], euc[Z_NVOICE];
     int16_t params[Z_NVOICE][Z_PARAM_MAX];
 } settings_t;
@@ -24,13 +27,14 @@ typedef struct {
 static settings_t set;
 static uint8_t set_dirty;
 
-enum { MODE_LIVE = 0, MODE_GRID = 1 };
+enum { MODE_LIVE = 0, MODE_SEQ = 1 };
 
 static struct {
     uint32_t keys, btn;
     uint8_t vel[NKEYS];
     int32_t last_key;
     uint8_t redraw;
+    uint8_t step_page;      /* 0 = steps 0–15, 1 = 16–31 (manual when stopped) */
     char msg[2][24];
     uint32_t msg_until;
 } ui;
@@ -39,13 +43,68 @@ static float gain_now;
 static volatile uint16_t pend_mask;
 static volatile uint8_t pend_vel[Z_NVOICE];
 
+static void mark_dirty(void);
+static void settings_capture(void);
+/* app_say is provided below; declare for select_voice */
+void app_say(const char *a, const char *b);
+
 static void queue_pend(int voice, float vel)
 {
     int v = (int)(vel * 127.0f + 0.5f);
+    if (voice < 0 || voice >= Z_NVOICE) return;
     if (v < 1) v = 1;
     if (v > 127) v = 127;
     pend_vel[voice] = (uint8_t)v;
     pend_mask |= (uint16_t)(1u << voice);
+}
+
+/* Track-1 voice: black keys left→right follow Z_DISPLAY_ORDER (10 voices). */
+static int cur_voice(void)
+{
+    int v = set.voice;
+    if (v < 0 || v >= Z_NVOICE) return Z_KICK;
+    return v;
+}
+
+static int black_index(int key)
+{
+    static const uint8_t BK[11] = PLAT_BLACK_KEYS;
+    int i;
+    for (i = 0; i < 11; i++)
+        if ((int)BK[i] == key) return i;
+    return -1;
+}
+
+static const char *voice_say(int v)
+{
+    static const char *shortn[Z_NVOICE] = {
+        "KICK", "TOM L", "SNARE", "TOM M", "CH",
+        "TOM H", "OH", "CRASH", "CLAP", "RIDE"
+    };
+    if (v < 0 || v >= Z_NVOICE) return "?";
+    return shortn[v];
+}
+
+static void arm_seq_voice(int v)
+{
+    int i;
+    z_lane_t L;
+    if (v < 0 || v >= Z_NVOICE) v = Z_KICK;
+    for (i = 0; i < Z_NVOICE; i++) {
+        z_lane_get(i, &L);
+        L.seq_on = (i == v) ? 1 : 0;
+        z_lane_set(i, &L);
+    }
+    set.voice = (int8_t)v;
+}
+
+static void select_voice(int v)
+{
+    if (v < 0 || v >= Z_NVOICE) return;
+    arm_seq_voice(v);
+    settings_capture();
+    mark_dirty();
+    app_say(set.engine == ENGINE_FM ? "FM" : "ANA", voice_say(v));
 }
 
 static void text_cat(char *d, const char *s)
@@ -106,13 +165,15 @@ static void settings_capture(void)
     }
     set.bpm = (int16_t)z_bpm();
     set.swing = (int8_t)z_swing();
+    /* voice + engine are UI state — leave them */
 }
 
 static void settings_defaults(void)
 {
     int v, i;
     set.magic = SET_MAGIC;
-    set.bpm = 120; set.swing = 0; set.voice = 0; set.mode = MODE_LIVE;
+    set.bpm = 120; set.swing = 0; set.voice = Z_KICK; set.mode = MODE_SEQ;
+    set.engine = ENGINE_ANA;
     for (v = 0; v < Z_NVOICE; v++) {
         z_lane_t L;
         z_lane_get(v, &L);
@@ -126,9 +187,12 @@ static void settings_defaults(void)
 static void settings_apply(void)
 {
     int v, i;
-    uint16_t words[Z_NVOICE];
+    uint32_t words[Z_NVOICE];
     z_set_bpm(set.bpm);
     z_set_swing(set.swing);
+    if (set.voice < 0 || set.voice >= Z_NVOICE) set.voice = Z_KICK;
+    if (set.engine > ENGINE_FM) set.engine = ENGINE_ANA;
+    z_set_engine(set.engine);
     for (v = 0; v < Z_NVOICE; v++) words[v] = set.pat[v];
     z_pattern_set(words);
     for (v = 0; v < Z_NVOICE; v++) {
@@ -137,6 +201,7 @@ static void settings_apply(void)
         for (i = 0; i < z_param_count(v); i++)
             z_param_set(v, i, set.params[v][i]);
     }
+    arm_seq_voice(set.voice);
 }
 
 static void settings_load(void)
@@ -146,9 +211,10 @@ static void settings_load(void)
         && tmp.magic == SET_MAGIC
         && tmp.bpm >= Z_BPM_MIN && tmp.bpm <= Z_BPM_MAX
         && tmp.swing >= 0 && tmp.swing <= 50
-        && tmp.voice >= 0 && tmp.voice < Z_NVOICE
-        && tmp.mode <= MODE_GRID) {
+        && tmp.mode <= MODE_SEQ) {
         set = tmp;
+        if (set.voice < 0 || set.voice >= Z_NVOICE) set.voice = Z_KICK;
+        if (set.engine > ENGINE_FM) set.engine = ENGINE_ANA;
     } else {
         settings_defaults();
     }
@@ -160,7 +226,6 @@ static void settings_save(void)
 {
     settings_capture();
     set.magic = SET_MAGIC;
-    set.voice = set.voice; /* already in set from UI */
     if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0) {
         set_dirty = 0;
         app_say("SAVED", "");
@@ -184,23 +249,9 @@ static void midi_in(void)
     int port;
     while (plat_midi_in(&pkt, &port)) {
         uint32_t st = (pkt >> 8) & 0xFFu, d1 = (pkt >> 16) & 0x7Fu, d2 = pkt >> 24;
-        if ((st & 0xF0u) == 0x90u && d2) {
-            int voice = -1;
-            switch (d1) {
-            case 36: voice = Z_KICK; break;
-            case 38: case 40: voice = Z_SNARE; break;
-            case 42: voice = Z_CLOSED_HAT; break;
-            case 46: voice = Z_OPEN_HAT; break;
-            case 45: voice = Z_TOM2; break;
-            case 48: voice = Z_TOM1; break;
-            case 50: voice = Z_TOM3; break;
-            case 49: voice = Z_CRASH; break;
-            case 51: voice = Z_RIDE; break;
-            case 39: voice = Z_EXTRA1; break;
-            default: break;
-            }
-            if (voice >= 0) queue_pend(voice, (float)d2 / 127.0f);
-        }
+        (void)d1;
+        if ((st & 0xF0u) == 0x90u && d2)
+            queue_pend(cur_voice(), (float)d2 / 127.0f);
     }
 }
 
@@ -212,11 +263,9 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     midi_in();
     mask = pend_mask;
     pend_mask = 0;
-    if (mask) {
-        int v;
-        for (v = 0; v < Z_NVOICE; v++)
-            if (mask & (uint16_t)(1u << v))
-                z_trigger(v, (float)pend_vel[v] / 127.0f);
+    for (i = 0; i < (uint32_t)Z_NVOICE; i++) {
+        if (mask & (1u << i))
+            z_trigger((int)i, (float)pend_vel[i] / 127.0f);
     }
     for (i = 0; i < n; i++) {
         float s;
@@ -253,14 +302,129 @@ void app_ui_init(void) { ui.redraw = 1; }
 
 static void mark_dirty(void) { set_dirty = 1; ui.redraw = 1; }
 
+static int clampi(int x, int lo, int hi)
+{
+    if (x < lo) return lo;
+    if (x > hi) return hi;
+    return x;
+}
+
+/* Full-screen Euclidean geometry (240×240). Dot radius ≤5 → keep R≤114. */
+#define EU_CX 120
+#define EU_CY 120
+#define EU_R  110
+
+static void eu_pos(int i, int n, int32_t *x, int32_t *y)
+{
+    float a = ((float)i / (float)n) * 6.2831853f - 1.5707963f;
+    *x = (int32_t)((float)EU_CX + (float)EU_R * fm_cosf(a) + 0.5f);
+    *y = (int32_t)((float)EU_CY + (float)EU_R * fm_sinf(a) + 0.5f);
+}
+
+static void draw_dot(int32_t x, int32_t y, int r, uint16_t c)
+{
+    int32_t dy;
+    for (dy = -r; dy <= r; dy++) {
+        int32_t dx, w;
+        int rr = r * r - dy * dy;
+        if (rr < 0) continue;
+        /* rough half-width */
+        w = 0;
+        while (w * w < rr) w++;
+        for (dx = -w; dx <= w; dx++)
+            cv_pset(x + dx, y + dy, c);
+    }
+}
+
+static void draw_euclid_geometry(int n, uint32_t mask, int cur)
+{
+    int i, prev = -1, first = -1;
+    int32_t x0, y0, x1, y1;
+    /* Pink accent (from Gary's ref ~#FAB2EB); playhead lighter. */
+    uint16_t ring = RGB(50, 45, 55), hit = RGB(250, 178, 235), idle = RGB(70, 65, 75);
+    uint16_t play = RGB(255, 230, 250), poly = RGB(250, 178, 235);
+    uint16_t startc = RGB(255, 150, 220);
+
+    /* faint ring */
+    for (i = 0; i < 128; i++) {
+        float a = (float)i / 128.0f * 6.2831853f;
+        cv_pset((int32_t)((float)EU_CX + (float)EU_R * fm_cosf(a) + 0.5f),
+                (int32_t)((float)EU_CY + (float)EU_R * fm_sinf(a) + 0.5f), ring);
+    }
+
+    /* polygon through active hits (circle order) */
+    for (i = 0; i < n; i++) {
+        if (!(mask & (1u << i))) continue;
+        eu_pos(i, n, &x1, &y1);
+        if (prev >= 0) {
+            eu_pos(prev, n, &x0, &y0);
+            cv_line(x0, y0, x1, y1, poly);
+        } else {
+            first = i;
+        }
+        prev = i;
+    }
+    if (first >= 0 && prev >= 0 && first != prev) {
+        eu_pos(prev, n, &x0, &y0);
+        eu_pos(first, n, &x1, &y1);
+        cv_line(x0, y0, x1, y1, poly);
+    }
+
+    for (i = 0; i < n; i++) {
+        int on = (mask & (1u << i)) != 0;
+        int is_cur = (cur == i);
+        int is_start = (i == 0);
+        int rad;
+        uint16_t col;
+        eu_pos(i, n, &x0, &y0);
+        if (is_start)
+            rad = is_cur ? 7 : 6;           /* step 0 larger = track start */
+        else if (is_cur)
+            rad = 5;
+        else if (on)
+            rad = 4;
+        else
+            rad = 3;
+        if (is_cur)
+            col = play;
+        else if (is_start)
+            col = on ? startc : RGB(120, 90, 110);
+        else if (on)
+            col = hit;
+        else
+            col = idle;
+        draw_dot(x0, y0, rad, col);
+    }
+}
+
 static void draw(void)
 {
     char t[32];
-    int v = set.voice, s, step = z_current_step();
+    int v = cur_voice(), step = z_lane_current_step(v);
+    int n = set.n[v] ? set.n[v] : 16;
     uint32_t now = plat_ms();
-    const uint16_t *pat = z_pattern();
-    uint16_t bg = RGB(20, 24, 28), ink = RGB(220, 230, 220);
-    uint16_t accent = RGB(255, 200, 80), hi = RGB(60, 200, 140);
+    uint32_t mask = z_lane_mask(v);
+    uint16_t bg = RGB(10, 10, 10), ink = RGB(230, 230, 230);
+    uint16_t accent = RGB(250, 178, 235), muted = RGB(136, 136, 136);
+
+    if (set.mode == MODE_SEQ) {
+        /* Full-screen geometry; track # top-right, length bottom-right. */
+        int32_t lx;
+        cv_begin(240, 240, bg);
+        draw_euclid_geometry(n, mask, z_playing() ? step : -1);
+        cv_text(224, 4, &FONT_B, "1", ink);
+        int_text(n, t);
+        /* right-align length roughly: 1 digit → x≈228, 2 → x≈220 */
+        lx = (t[1] == 0) ? 228 : 220;
+        cv_text(lx, 222, &FONT_B, t, accent);
+        if (now < ui.msg_until) {
+            int32_t x = cv_text(8, 6, &FONT_XS, ui.msg[0], ink);
+            if (ui.msg[1][0])
+                cv_text(x + 6, 6, &FONT_XS, ui.msg[1], accent);
+        }
+        cv_blit(0, 0);
+        return;
+    }
 
     cv_begin(240, 40, bg);
     if (now < ui.msg_until) {
@@ -272,55 +436,95 @@ static void draw(void)
     }
     int_text(z_bpm(), t);
     cv_text(8, 24, &FONT_XS, t, accent);
-    cv_text(40, 24, &FONT_XS, "BPM", RGB(140, 150, 160));
+    cv_text(40, 24, &FONT_XS, "BPM", muted);
+    cv_text(80, 24, &FONT_XS, "LIVE", RGB(180, 220, 255));
     cv_blit(0, 0);
 
     cv_begin(240, 200, bg);
-    cv_text(8, 4, &FONT_B, Z_VOICE_NAMES[v], ink);
-    cv_text(140, 6, &FONT_XS, set.mode == MODE_GRID ? "GRID" : "LIVE",
-            RGB(180, 220, 255));
-    if (z_playing()) {
-        char st[12] = "STEP ";
-        int_text(step + 1, t);
-        text_cat(st, t);
-        cv_text(140, 22, &FONT_XS, st, RGB(80, 255, 120));
-    } else {
-        cv_text(140, 22, &FONT_XS, "STOP", RGB(120, 120, 120));
-    }
+    cv_text(8, 8, &FONT_B, "LIVE", ink);
+    cv_text(8, 32, &FONT_XS, set.engine == ENGINE_FM ? "Engine FM" : "Engine ANA", muted);
+    cv_text(8, 48, &FONT_XS, voice_say(v), accent);
+    cv_text(8, 64, &FONT_XS, "Black=voice  ENV/LFO=eng", muted);
     {
         char line[40] = "E(";
         int_text(set.k[v], t); text_cat(line, t); text_cat(line, ",");
-        int_text(set.n[v], t); text_cat(line, t); text_cat(line, ") rot ");
-        int_text(set.rot[v], t); text_cat(line, t); text_cat(line, " sw ");
-        int_text(z_swing(), t); text_cat(line, t);
-        cv_text(8, 22, &FONT_XS, line, RGB(160, 200, 160));
+        int_text(n, t); text_cat(line, t); text_cat(line, ") rot ");
+        int_text(set.rot[v], t); text_cat(line, t);
+        cv_text(8, 96, &FONT_B, line, accent);
     }
-    for (s = 0; s < Z_STEPS; s++) {
-        int on = (pat[v] & (uint16_t)(1u << s)) != 0;
-        int cur = z_playing() && step == s;
-        uint16_t col = cur ? RGB(255, 255, 100) : on ? hi : RGB(40, 48, 56);
-        int32_t x = 8 + (s % 8) * 28;
-        int32_t y = 48 + (s / 8) * 28;
-        cv_rect(x, y, 24, 24, col);
-    }
-    cv_text(8, 120, &FONT_XS, "PLAY SEL=bpm ALGO=voice", RGB(140, 150, 160));
-    cv_text(8, 136, &FONT_XS, "K1=k K2=n K3=rot K4=sw", RGB(140, 150, 160));
-    cv_text(8, 152, &FONT_XS, "SEQ LIVE/GRID  EDIT euclid", RGB(140, 150, 160));
     cv_blit(0, 40);
 }
 
-static int clampi(int x, int lo, int hi)
+/* Step-button bank: 16 white keys. n>16 uses page 2 (steps 16..n-1).
+ * Playing → auto-follow playhead page. Stopped → ui.step_page (OCT± / ALGO). */
+static int step_page_now(void)
 {
-    if (x < lo) return lo;
-    if (x > hi) return hi;
-    return x;
+    int v = cur_voice();
+    int n = set.n[v] ? set.n[v] : 16;
+    int step;
+    if (n <= 16)
+        return 0;
+    if (z_playing()) {
+        step = z_lane_current_step(v);
+        if (step >= 16)
+            return 1;
+        if (step >= 0)
+            return 0;
+    }
+    return ui.step_page ? 1 : 0;
+}
+
+static void euclid_led_keys(uint32_t *bright, uint32_t *dim)
+{
+    static const uint8_t WK[16] = PLAT_WHITE_KEYS;
+    int v = cur_voice(), i, n, step, page, base;
+    uint32_t mask, b = 0, d = 0;
+    n = set.n[v] ? set.n[v] : 16;
+    mask = z_lane_mask(v);
+    step = z_lane_current_step(v);
+    page = step_page_now();
+    base = page * 16;
+    /* Every in-range step on this page lights: hits bright, empties dim.
+     * Sparse Euclid (e.g. E(4,20)) often has zero hits on page 2 — without
+     * dim slots the bank looks dead. */
+    for (i = 0; i < 16; i++) {
+        int s = base + i;
+        if (s >= n) continue;
+        if (mask & (1u << s))
+            b |= 1u << WK[i];
+        else
+            d |= 1u << WK[i];
+    }
+    if (z_playing() && step >= base && step < base + 16 && step < n)
+        b |= 1u << WK[step - base];
+    if (bright) *bright = b;
+    if (dim) *dim = d;
+}
+
+/* Manual page clamp when n shrinks; call after length edits. */
+static void step_page_clamp(void)
+{
+    int v = cur_voice();
+    int n = set.n[v] ? set.n[v] : 16;
+    if (n <= 16)
+        ui.step_page = 0;
+    else if (ui.step_page > 1)
+        ui.step_page = 1;
+}
+
+static void apply_track_euclid(void)
+{
+    int v = cur_voice();
+    z_lane_set_euclid(v, set.k[v], set.n[v], set.rot[v]);
+    arm_seq_voice(v);
+    settings_capture();
 }
 
 static void input(void)
 {
-    static const uint8_t WK[16] = PLAT_WHITE_KEYS;
     uint32_t keys, btn = plat_buttons(), k;
     int32_t e;
+    int v = cur_voice();
 
     touch_poll();
     keys = touch_keys();
@@ -328,23 +532,17 @@ static void input(void)
         uint32_t bit = 1u << k;
         if ((keys & bit) && !(ui.keys & bit)) {
             uint32_t vel = touch_vel(k);
+            int bi = black_index((int)k);
             ui.vel[k] = (uint8_t)vel;
             ui.last_key = (int32_t)k;
-            if (set.mode == MODE_GRID) {
-                int s;
-                for (s = 0; s < 16; s++) {
-                    if (WK[s] == k) {
-                        z_toggle(set.voice, s);
-                        settings_capture();
-                        mark_dirty();
-                        break;
-                    }
-                }
-            } else if (k < (uint32_t)Z_NVOICE) {
-                queue_pend((int)k, (float)vel / 127.0f);
-                set.voice = (int8_t)k;
-                ui.redraw = 1;
+            if (bi >= 0 && bi < Z_NVOICE) {
+                select_voice(Z_DISPLAY_ORDER[bi]);
+                v = cur_voice();
+                queue_pend(v, (float)vel / 127.0f);
+            } else {
+                queue_pend(v, (float)vel / 127.0f);
             }
+            ui.redraw = 1;
         }
     }
 
@@ -359,25 +557,57 @@ static void input(void)
             break;
         }
         case B_SEQ:
-            set.mode = set.mode == MODE_LIVE ? MODE_GRID : MODE_LIVE;
+            set.mode = set.mode == MODE_LIVE ? MODE_SEQ : MODE_LIVE;
             mark_dirty();
-            app_say(set.mode == MODE_GRID ? "GRID" : "LIVE", "");
+            app_say(set.mode == MODE_SEQ ? "SEQ" : "LIVE", voice_say(cur_voice()));
+            break;
+        case B_ENV:
+            set.engine = ENGINE_ANA;
+            z_set_engine(ENGINE_ANA);
+            mark_dirty();
+            app_say("ANA", voice_say(cur_voice()));
+            break;
+        case B_LFO:
+            set.engine = ENGINE_FM;
+            z_set_engine(ENGINE_FM);
+            mark_dirty();
+            app_say("FM", voice_say(cur_voice()));
             break;
         case B_GLO:
             z_clear();
+            z_lane_set_euclid(v, 0, set.n[v] ? set.n[v] : 16, 0);
+            arm_seq_voice(v);
             settings_capture();
             mark_dirty();
-            app_say("CLEAR", "");
+            app_say("CLEAR", voice_say(v));
             break;
-        case B_EDIT: {
-            int vv = set.voice;
-            uint8_t kk = (uint8_t)(1 + (vv * 3 + z_bpm()) % 8);
-            z_lane_set_euclid(vv, kk, 16, (uint8_t)((vv * 2) % 16));
-            settings_capture();
+        case B_EDIT:
+            set.k[v] = 4; set.n[v] = 16; set.rot[v] = 0;
+            apply_track_euclid();
+            step_page_clamp();
             mark_dirty();
-            app_say("EUCLID", Z_VOICE_NAMES[vv]);
+            app_say("E(4,16)", voice_say(v));
             break;
-        }
+        case B_OCTDN:
+            if (set.mode == MODE_SEQ && !z_playing()) {
+                int n = set.n[v] ? set.n[v] : 16;
+                if (n > 16) {
+                    ui.step_page = 0;
+                    app_say("PAGE", "1");
+                    ui.redraw = 1;
+                }
+            }
+            break;
+        case B_OCTUP:
+            if (set.mode == MODE_SEQ && !z_playing()) {
+                int n = set.n[v] ? set.n[v] : 16;
+                if (n > 16) {
+                    ui.step_page = 1;
+                    app_say("PAGE", "2");
+                    ui.redraw = 1;
+                }
+            }
+            break;
         case B_SAVE:
             settings_save();
             break;
@@ -389,41 +619,42 @@ static void input(void)
     for (k = 0; k < NE; k++) {
         if ((e = plat_enc((int)k)) == 0) continue;
         ui.redraw = 1;
+        v = cur_voice();
         switch ((int)k) {
         case EN_SELECT: {
             int bpm = clampi(z_bpm() + (int)e, Z_BPM_MIN, Z_BPM_MAX);
             z_set_bpm(bpm); set.bpm = (int16_t)bpm; mark_dirty();
             break;
         }
-        case EN_ALGO: {
-            int nv = set.voice + (int)e;
-            nv = ((nv % Z_NVOICE) + Z_NVOICE) % Z_NVOICE;
-            set.voice = (int8_t)nv; mark_dirty();
+        case EN_ALGO:
+            app_say("TRACK", "1");
             break;
-        }
         case EN_PRESET:
         case EN_K1: {
-            int vv = set.voice;
-            int kk = clampi((int)set.k[vv] + (int)e, 0, (int)set.n[vv]);
-            z_lane_set_euclid(vv, (uint8_t)kk, set.n[vv], set.rot[vv]);
-            settings_capture(); mark_dirty();
+            int n = set.n[v] ? set.n[v] : 16;
+            int kk = clampi((int)set.k[v] + (int)e, 0, n);
+            set.k[v] = (uint8_t)kk;
+            apply_track_euclid();
+            mark_dirty();
             break;
         }
         case EN_K2: {
-            int vv = set.voice;
-            int n = clampi((int)set.n[vv] + (int)e, 1, Z_STEPS);
-            if ((int)set.k[vv] > n) set.k[vv] = (uint8_t)n;
-            z_lane_set_euclid(vv, set.k[vv], (uint8_t)n, set.rot[vv]);
-            settings_capture(); mark_dirty();
+            int nn = clampi((int)set.n[v] + (int)e, 1, Z_MAX_STEPS);
+            if ((int)set.k[v] > nn) set.k[v] = (uint8_t)nn;
+            if ((int)set.rot[v] >= nn) set.rot[v] = (uint8_t)(nn - 1);
+            set.n[v] = (uint8_t)nn;
+            apply_track_euclid();
+            step_page_clamp();
+            mark_dirty();
             break;
         }
         case EN_K3: {
-            int vv = set.voice;
-            int n = set.n[vv] ? set.n[vv] : 16;
-            int r = ((int)set.rot[vv] + (int)e) % n;
-            if (r < 0) r += n;
-            z_lane_set_euclid(vv, set.k[vv], set.n[vv], (uint8_t)r);
-            settings_capture(); mark_dirty();
+            int nn = set.n[v] ? set.n[v] : 16;
+            int r = ((int)set.rot[v] + (int)e) % nn;
+            if (r < 0) r += nn;
+            set.rot[v] = (uint8_t)r;
+            apply_track_euclid();
+            mark_dirty();
             break;
         }
         case EN_K4: {
@@ -440,7 +671,40 @@ static void input(void)
     ui.keys = keys;
     ui.btn = btn;
     plat_glow(1);
-    plat_leds(btn | (set_dirty ? 1u << B_SAVE : 0u), keys);
+    {
+        static const uint8_t BK[11] = PLAT_BLACK_KEYS;
+        uint32_t bled = btn | (set_dirty ? 1u << B_SAVE : 0u);
+        uint32_t hit = 0, empty = 0, kled, dkeys, vled = 0;
+        int vi, bi;
+        if (set.engine == ENGINE_FM)
+            bled |= 1u << B_LFO;
+        else
+            bled |= 1u << B_ENV;
+        if (set.mode == MODE_SEQ && (set.n[cur_voice()] ? set.n[cur_voice()] : 16) > 16) {
+            if (step_page_now() == 1)
+                bled |= 1u << B_OCTUP;
+            else
+                bled |= 1u << B_OCTDN;
+        }
+        vi = cur_voice();
+        for (bi = 0; bi < Z_NVOICE; bi++) {
+            if (Z_DISPLAY_ORDER[bi] == (uint8_t)vi) {
+                vled = 1u << BK[bi];
+                break;
+            }
+        }
+        if (set.mode == MODE_SEQ)
+            euclid_led_keys(&hit, &empty);
+        kled = keys | hit | vled;
+        dkeys = empty & ~kled;
+        {
+            uint32_t play = 1u << B_PLAY;
+            uint32_t b = (bled & ~play) | (bled & play ? LED_PLAY_GREEN : 0u);
+            uint32_t db = ((1u << NB) - 1u) & ~bled;
+            db = (db & ~play) | (db & play ? LED_PLAY_GREEN : 0u);
+            plat_lights(b, kled, db, dkeys, 2);
+        }
+    }
 }
 
 void app_frame(void)
@@ -456,11 +720,18 @@ void app_input_only(void) { input(); }
 
 int app_expect(const char *what, int *got)
 {
+    int v = cur_voice();
     if (!what || !got) return 0;
     if (!strcmp(what, "bpm")) { *got = z_bpm(); return 1; }
     if (!strcmp(what, "voice")) { *got = set.voice; return 1; }
+    if (!strcmp(what, "engine")) { *got = set.engine; return 1; }
     if (!strcmp(what, "playing")) { *got = z_playing(); return 1; }
     if (!strcmp(what, "dirty")) { *got = set_dirty; return 1; }
     if (!strcmp(what, "mode")) { *got = set.mode; return 1; }
+    if (!strcmp(what, "k")) { *got = set.k[v]; return 1; }
+    if (!strcmp(what, "n")) { *got = set.n[v]; return 1; }
+    if (!strcmp(what, "rot")) { *got = set.rot[v]; return 1; }
+    if (!strcmp(what, "step")) { *got = z_lane_current_step(v); return 1; }
+    if (!strcmp(what, "page")) { *got = step_page_now(); return 1; }
     return 0;
 }

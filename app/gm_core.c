@@ -1,5 +1,10 @@
 /* Gmachine core: zoomy-fm1 synth drum voices + Euclidean sequencer.
- * Samples/kits intentionally omitted. See gm_core.h. */
+ * Samples/kits intentionally omitted. See gm_core.h.
+ *
+ * Analogue engine = Tone.js recipes from zoomy (MembraneSynth /
+ * NoiseSynth / cheap MetalSynth stand-in / ride 2-op FM).
+ * FM engine = dedicated 2-op FM voice set (MetalSynth-inspired hats/
+ * cymbals; FM membrane kicks/toms). */
 #include "gm_core.h"
 #include "euclid.h"
 
@@ -30,11 +35,15 @@ const uint8_t Z_DISPLAY_ORDER[Z_NVOICE] = {
 static float z_sr = 44100.0f;
 static int z_bpm_v = 120;
 static int z_swing_v = 0;
+static int z_engine_v = Z_ENGINE_ANA;
 static int z_playing_v = 0;
-static int z_step_v = -1;
+static int z_step_v = -1;                 /* kick lane display step */
 static float z_step_left = 0.0f;
-static uint16_t z_pat[Z_NVOICE];
+static uint32_t z_tick_v = 0;
+static uint32_t z_pat[Z_NVOICE];
 static z_lane_t z_lanes[Z_NVOICE];
+static int z_lane_pos[Z_NVOICE];          /* next step index in each lane */
+static int z_lane_disp[Z_NVOICE];         /* last fired step (-1 idle) */
 static uint32_t z_rng = 0x9E3779B9u;
 static uint32_t z_noise = 0x1234567u;
 
@@ -59,6 +68,8 @@ static float v_aux[Z_NVOICE], v_aux2[Z_NVOICE];
 static float v_hp_coeff[Z_NVOICE];
 static float v_click_env[Z_NVOICE], v_click_gain[Z_NVOICE], v_click_coeff[Z_NVOICE];
 static float z_pitch_coeff;
+static float v_fm_idx[Z_NVOICE];          /* 2-op FM modulation index */
+static float v_fm_ratio[Z_NVOICE];        /* modulator / carrier */
 
 static const z_param_def_t SYNTH_PARAMS[Z_NVOICE][Z_PARAM_MAX] = {
     /*KICK*/   {{"LEVEL",0,150,100},{"PITCH",-12,12,0},{"DECAY",10,250,100},{"CLICK",0,100,0}},
@@ -113,9 +124,9 @@ static void z_apply_lane(int voice)
     if (voice < 0 || voice >= Z_NVOICE) return;
     if (L->euclidean) {
         uint8_t n = L->n ? L->n : 16;
-        if (n > Z_STEPS) n = Z_STEPS; /* v1 grid is 16 steps */
+        if (n > Z_MAX_STEPS) n = Z_MAX_STEPS;
         eu_pattern(&mask, n, L->k, L->rotation);
-        z_pat[voice] = (uint16_t)(mask & 0xFFFFu);
+        z_pat[voice] = mask;
     }
 }
 
@@ -125,25 +136,28 @@ void z_init(float sample_rate_hz, uint32_t seed)
     z_sr = sample_rate_hz > 8000.0f ? sample_rate_hz : 44100.0f;
     z_rng = seed ? seed : 0xC0FFEEU;
     z_noise = z_rng ^ 0xA5A5A5A5u;
-    z_bpm_v = 120; z_swing_v = 0; z_playing_v = 0; z_step_v = -1; z_step_left = 0.0f;
+    z_bpm_v = 120; z_swing_v = 0; z_engine_v = Z_ENGINE_ANA; z_playing_v = 0;
+    z_step_v = -1; z_step_left = 0.0f; z_tick_v = 0;
     z_pitch_coeff = z_expf(-1.0f / (0.03f * z_sr));
     z_init_recipes();
     for (v = 0; v < Z_NVOICE; v++) {
         z_pat[v] = 0;
-        z_lanes[v].k = 0; z_lanes[v].n = 16; z_lanes[v].rotation = 0; z_lanes[v].euclidean = 1;
+        z_lanes[v].k = 0; z_lanes[v].n = 16; z_lanes[v].rotation = 0;
+        z_lanes[v].euclidean = 1; z_lanes[v].seq_on = 0;
+        z_lane_pos[v] = 0; z_lane_disp[v] = -1;
         v_phase[v] = v_phase2[v] = v_freq[v] = v_env[v] = v_level[v] = 0.0f;
         v_hp_x1[v] = v_hp_y1[v] = v_lp_y1[v] = 0.0f;
         v_choke[v] = 0; v_pmul[v] = 1.0f; v_fend[v] = 0.0f;
         v_aux[v] = v_aux2[v] = 0.0f; v_hp_coeff[v] = 0.0f;
         v_click_env[v] = v_click_gain[v] = v_click_coeff[v] = 0.0f;
+        v_fm_idx[v] = 0.0f; v_fm_ratio[v] = 1.0f;
         v_coeff[v] = 0.0f;
         for (i = 0; i < Z_PARAM_MAX; i++)
             sp_synth[v][i] = i < SYNTH_PARAM_COUNT[v] ? SYNTH_PARAMS[v][i].def : 0;
     }
-    /* Default starter: kick E(4,16), snare E(2,16) rot 4, closed hat E(8,16) */
+    /* v1: single sequenced track = kick E(4,16) */
     z_lane_set_euclid(Z_KICK, 4, 16, 0);
-    z_lane_set_euclid(Z_SNARE, 2, 16, 4);
-    z_lane_set_euclid(Z_CLOSED_HAT, 8, 16, 0);
+    z_lanes[Z_KICK].seq_on = 1;
 }
 
 void z_set_bpm(int bpm)
@@ -162,21 +176,43 @@ void z_set_swing(int percent)
 }
 int z_swing(void) { return z_swing_v; }
 
+void z_set_engine(int engine)
+{
+    z_engine_v = (engine == Z_ENGINE_FM) ? Z_ENGINE_FM : Z_ENGINE_ANA;
+}
+int z_engine(void) { return z_engine_v; }
+
 void z_set_playing(int on)
 {
+    int v;
     if (on && !z_playing_v) {
         z_step_v = -1;
         z_step_left = 0.0f;
+        z_tick_v = 0;
+        for (v = 0; v < Z_NVOICE; v++) {
+            z_lane_pos[v] = 0;
+            z_lane_disp[v] = -1;
+        }
     }
-    if (!on) z_step_v = -1;
+    if (!on) {
+        z_step_v = -1;
+        for (v = 0; v < Z_NVOICE; v++)
+            z_lane_disp[v] = -1;
+    }
     z_playing_v = on ? 1 : 0;
 }
 int z_playing(void) { return z_playing_v; }
 int z_current_step(void) { return z_step_v; }
+uint32_t z_global_tick(void) { return z_tick_v; }
 
-const uint16_t *z_pattern(void) { return z_pat; }
+const uint32_t *z_pattern(void) { return z_pat; }
+uint32_t z_lane_mask(int voice)
+{
+    if (voice < 0 || voice >= Z_NVOICE) return 0;
+    return z_pat[voice];
+}
 
-void z_pattern_set(const uint16_t words[Z_NVOICE])
+void z_pattern_set(const uint32_t words[Z_NVOICE])
 {
     int v;
     for (v = 0; v < Z_NVOICE; v++) {
@@ -187,9 +223,12 @@ void z_pattern_set(const uint16_t words[Z_NVOICE])
 
 void z_toggle(int voice, int step)
 {
-    if (voice < 0 || voice >= Z_NVOICE || step < 0 || step >= Z_STEPS) return;
+    uint8_t n;
+    if (voice < 0 || voice >= Z_NVOICE || step < 0) return;
+    n = z_lanes[voice].n ? z_lanes[voice].n : 16;
+    if (step >= (int)n || step >= Z_MAX_STEPS) return;
     z_lanes[voice].euclidean = 0;
-    z_pat[voice] ^= (uint16_t)(1u << step);
+    z_pat[voice] ^= (uint32_t)(1u << step);
 }
 
 void z_clear(void)
@@ -198,6 +237,8 @@ void z_clear(void)
     for (v = 0; v < Z_NVOICE; v++) {
         z_pat[v] = 0;
         z_lanes[v].k = 0; z_lanes[v].euclidean = 1;
+        if (v == Z_KICK) z_lanes[v].seq_on = 1;
+        else z_lanes[v].seq_on = 0;
     }
 }
 
@@ -223,14 +264,28 @@ void z_lane_set_euclid(int voice, uint8_t k, uint8_t n, uint8_t rotation)
     if (voice < 0 || voice >= Z_NVOICE) return;
     if (n < 1) n = 1;
     if (n > Z_MAX_STEPS) n = Z_MAX_STEPS;
+    if (k > n) k = n;
+    rotation = (uint8_t)(n ? (rotation % n) : 0);
     L.k = k; L.n = n; L.rotation = rotation; L.euclidean = 1;
+    L.seq_on = z_lanes[voice].seq_on;
     z_lane_set(voice, &L);
+    if ((int)z_lane_pos[voice] >= (int)n)
+        z_lane_pos[voice] = 0;
 }
 
 int z_lane_step_hit(int voice, int step)
 {
-    if (voice < 0 || voice >= Z_NVOICE || step < 0 || step >= Z_STEPS) return 0;
-    return (z_pat[voice] & (uint16_t)(1u << step)) ? 1 : 0;
+    uint8_t n;
+    if (voice < 0 || voice >= Z_NVOICE || step < 0) return 0;
+    n = z_lanes[voice].n ? z_lanes[voice].n : 16;
+    if (step >= (int)n || step >= Z_MAX_STEPS) return 0;
+    return (z_pat[voice] & (1u << step)) ? 1 : 0;
+}
+
+int z_lane_current_step(int voice)
+{
+    if (voice < 0 || voice >= Z_NVOICE) return -1;
+    return z_lane_disp[voice];
 }
 
 int z_param_count(int voice)
@@ -314,6 +369,86 @@ void z_trigger(int voice, float velocity)
             v_fend[voice] = v_freq[voice]
                 + (r_f1[voice] * r_pitch_mul * v_pmul[voice] - v_freq[voice]) * g;
         }
+
+        if (z_engine_v == Z_ENGINE_FM) {
+            /* 2-op FM recipes — distinct character from Membrane/Noise. */
+            switch (voice) {
+            case Z_KICK:
+                v_freq[voice] = 160.0f * r_pitch_mul * v_pmul[voice];
+                v_fend[voice] = 48.0f * r_pitch_mul * v_pmul[voice];
+                v_fm_ratio[voice] = 0.5f;
+                v_fm_idx[voice] = 4.5f;
+                v_click_gain[voice] = (float)sp_synth[voice][3] * 0.006f;
+                v_click_env[voice] = 1.0f;
+                v_click_coeff[voice] = z_expf(-1.0f / (0.0035f * z_sr));
+                break;
+            case Z_TOM1:
+                v_freq[voice] = 110.0f * r_pitch_mul * v_pmul[voice];
+                v_fend[voice] = 78.0f * r_pitch_mul * v_pmul[voice];
+                v_fm_ratio[voice] = 1.0f;
+                v_fm_idx[voice] = 2.8f;
+                break;
+            case Z_TOM2:
+                v_freq[voice] = 92.0f * r_pitch_mul * v_pmul[voice];
+                v_fend[voice] = 64.0f * r_pitch_mul * v_pmul[voice];
+                v_fm_ratio[voice] = 1.0f;
+                v_fm_idx[voice] = 2.6f;
+                break;
+            case Z_TOM3:
+                v_freq[voice] = 74.0f * r_pitch_mul * v_pmul[voice];
+                v_fend[voice] = 52.0f * r_pitch_mul * v_pmul[voice];
+                v_fm_ratio[voice] = 0.75f;
+                v_fm_idx[voice] = 2.4f;
+                break;
+            case Z_SNARE:
+                v_freq[voice] = 210.0f * r_pitch_mul * v_pmul[voice];
+                v_fend[voice] = 175.0f * r_pitch_mul * v_pmul[voice];
+                v_fm_ratio[voice] = 1.41f;
+                v_fm_idx[voice] = 3.2f + 2.0f * (float)sp_synth[voice][3] * 0.01f;
+                v_aux[voice] = 0.35f + 0.55f * (float)sp_synth[voice][5] * 0.01f; /* noise mix */
+                break;
+            case Z_CLOSED_HAT:
+                v_freq[voice] = 420.0f;
+                v_fend[voice] = 420.0f;
+                v_fm_ratio[voice] = 1.483f;
+                v_fm_idx[voice] = 10.0f + 8.0f * (float)sp_synth[voice][2] * 0.01f;
+                break;
+            case Z_OPEN_HAT:
+                v_freq[voice] = 380.0f;
+                v_fend[voice] = 380.0f;
+                v_fm_ratio[voice] = 1.932f;
+                v_fm_idx[voice] = 12.0f + 8.0f * (float)sp_synth[voice][2] * 0.01f;
+                break;
+            case Z_CRASH:
+                v_freq[voice] = 280.0f;
+                v_fend[voice] = 280.0f;
+                v_fm_ratio[voice] = 2.546f;
+                v_fm_idx[voice] = 16.0f + 10.0f * (float)sp_synth[voice][3] * 0.01f;
+                v_aux[voice] = 1.932f; /* 2nd partial ratio */
+                break;
+            case Z_RIDE:
+                v_freq[voice] = 980.0f * v_pmul[voice];
+                v_fend[voice] = v_freq[voice];
+                v_fm_ratio[voice] = 5.94f;
+                v_fm_idx[voice] = 12.0f + 10.0f * (float)sp_synth[voice][2] * 0.01f;
+                v_aux2[voice] = 0.35f * (float)sp_synth[voice][3] * 0.02f; /* stick noise */
+                break;
+            case Z_EXTRA1: /* clap: short FM chirp + noise */
+                v_freq[voice] = 900.0f * v_pmul[voice];
+                v_fend[voice] = 520.0f * v_pmul[voice];
+                v_fm_ratio[voice] = 2.2f;
+                v_fm_idx[voice] = 5.0f;
+                v_aux[voice] = 0.55f + 0.4f * (float)sp_synth[voice][3] * 0.01f;
+                break;
+            default:
+                v_fm_ratio[voice] = 1.0f;
+                v_fm_idx[voice] = 2.0f;
+                break;
+            }
+            return;
+        }
+
+        /* Analogue / Tone.js zoomy path */
         switch (voice) {
         case Z_KICK:
             v_click_gain[voice] = (float)sp_synth[voice][3] * 0.008f;
@@ -346,7 +481,8 @@ static float z_step_samples(void)
     return (60.0f / (float)z_bpm_v) * (z_sr * 0.25f);
 }
 
-static float z_synth_tick(int v)
+/* Analogue engine: MembraneSynth / NoiseSynth / Metal stand-in (Tone.js). */
+static float z_ana_tick(int v)
 {
     float s = 0.0f;
     float env = v_env[v];
@@ -427,6 +563,94 @@ static float z_synth_tick(int v)
     return s * v_level[v] * env;
 }
 
+/* FM engine: 2-op FM (carrier + sin modulator). Hats/cymbals use
+ * TR-808-ish inharmonic ratios from Tone MetalSynth. */
+static float z_fm_tick(int v)
+{
+    float s = 0.0f;
+    float env = v_env[v];
+    float car_hz, mod, idx, x, hp;
+    if (env <= 0.0f) return 0.0f;
+
+    v_freq[v] = v_fend[v] + (v_freq[v] - v_fend[v]) * z_pitch_coeff;
+    car_hz = v_freq[v] / z_sr;
+    if (car_hz < 0.0f) car_hz = 0.0f;
+    mod = car_hz * v_fm_ratio[v];
+    idx = v_fm_idx[v] * env;
+    v_phase2[v] += mod;
+    if (v_phase2[v] >= 1.0f) v_phase2[v] -= (float)(int32_t)v_phase2[v];
+    if (v_phase2[v] < 0.0f) v_phase2[v] += 1.0f;
+    v_phase[v] += car_hz * (1.0f + idx * z_sinf(v_phase2[v] * 6.2831853f));
+    v_phase[v] -= (float)(int32_t)v_phase[v];
+    if (v_phase[v] < 0.0f) v_phase[v] += 1.0f;
+    s = z_sinf(v_phase[v] * 6.2831853f);
+
+    switch (v) {
+    case Z_KICK:
+        if (v_click_env[v] > 0.0f) {
+            s += z_white() * v_click_env[v] * v_click_gain[v];
+            v_click_env[v] *= v_click_coeff[v];
+            if (v_click_env[v] < 0.001f) v_click_env[v] = 0.0f;
+        }
+        break;
+    case Z_SNARE: {
+        x = z_white();
+        hp = 0.55f * (v_hp_y1[v] + x - v_hp_x1[v]);
+        v_hp_x1[v] = x; v_hp_y1[v] = hp;
+        s = s * (0.55f + 0.35f * (float)sp_synth[v][4] * 0.01f)
+          + hp * v_aux[v] * (0.9f + 0.6f * (float)sp_synth[v][3] * 0.01f);
+        break;
+    }
+    case Z_CRASH: {
+        /* second inharmonic FM partial */
+        float p2 = v_phase[v] * v_aux[v];
+        p2 -= (float)(int32_t)p2;
+        s = s * 0.7f + 0.45f * z_sinf(p2 * 6.2831853f);
+        x = z_white();
+        hp = 0.25f * (v_hp_y1[v] + x - v_hp_x1[v]);
+        v_hp_x1[v] = x; v_hp_y1[v] = hp;
+        s += hp * 0.2f * env;
+        break;
+    }
+    case Z_RIDE: {
+        x = z_white();
+        hp = 0.3f * (v_hp_y1[v] + x - v_hp_x1[v]);
+        v_hp_x1[v] = x; v_hp_y1[v] = hp;
+        s += v_aux2[v] * hp * env;
+        break;
+    }
+    case Z_EXTRA1: {
+        x = z_white();
+        hp = 0.5f * (v_hp_y1[v] + x - v_hp_x1[v]);
+        v_hp_x1[v] = x; v_hp_y1[v] = hp;
+        s = s * 0.45f + hp * v_aux[v];
+        break;
+    }
+    case Z_CLOSED_HAT: case Z_OPEN_HAT:
+        /* brighten with a touch of noise */
+        x = z_white();
+        s = s * 0.85f + x * 0.12f * env;
+        break;
+    default:
+        break;
+    }
+
+    env *= v_coeff[v];
+    if (env < 0.001f) {
+        env = 0.0f;
+        v_hp_x1[v] = v_hp_y1[v] = v_lp_y1[v] = 0.0f;
+    }
+    v_env[v] = env;
+    return s * v_level[v] * env;
+}
+
+static float z_synth_tick(int v)
+{
+    if (z_engine_v == Z_ENGINE_FM)
+        return z_fm_tick(v);
+    return z_ana_tick(v);
+}
+
 static float z_voice_tick(int v)
 {
     float s = z_synth_tick(v);
@@ -449,14 +673,23 @@ float z_render_one(void)
             float dur = z_step_samples();
             if (z_swing_v) {
                 float sw = dur * ((float)z_swing_v / 100.0f);
-                dur += ((z_step_v + 1) & 1) ? -sw : sw;
+                /* swing still follows the free-running 16th parity */
+                dur += (z_tick_v & 1u) ? -sw : sw;
             }
             z_step_left = dur;
-            z_step_v = (z_step_v + 1) & (Z_STEPS - 1);
             for (v = 0; v < Z_NVOICE; v++) {
-                if (z_pat[v] & (uint16_t)(1u << z_step_v))
+                uint8_t n = z_lanes[v].n ? z_lanes[v].n : 16;
+                int s;
+                if (n < 1) n = 1;
+                if (n > Z_MAX_STEPS) n = Z_MAX_STEPS;
+                s = z_lane_pos[v] % (int)n;
+                z_lane_disp[v] = s;
+                if (z_lanes[v].seq_on && (z_pat[v] & (1u << s)))
                     z_trigger(v, 0.9f);
+                z_lane_pos[v] = (s + 1) % (int)n;
             }
+            z_step_v = z_lane_disp[Z_KICK];
+            z_tick_v++;
         }
     }
     for (v = 0; v < Z_NVOICE; v++)
