@@ -1219,6 +1219,21 @@ static float z_voice_tick(int v)
     return s;
 }
 
+static z_hit_hook_fn z_hit_pre;
+static z_hit_hook_fn z_hit_post;
+static z_hit_hook_fn z_lock_only;
+
+void z_set_hit_hooks(z_hit_hook_fn pre, z_hit_hook_fn post)
+{
+    z_hit_pre = pre;
+    z_hit_post = post;
+}
+
+void z_set_lock_only_hook(z_hit_hook_fn lock_only)
+{
+    z_lock_only = lock_only;
+}
+
 float z_render_one(void)
 {
     float mix = 0.0f;
@@ -1240,8 +1255,15 @@ float z_render_one(void)
                 if (n > Z_MAX_STEPS) n = Z_MAX_STEPS;
                 s = z_lane_pos[v] % (int)n;
                 z_lane_disp[v] = s;
-                if (z_lanes[v].seq_on && (z_pat[v] & (1u << s)))
-                    z_trigger(v, 0.9f);
+                if (z_lanes[v].seq_on) {
+                    if (z_pat[v] & (1u << s)) {
+                        if (z_hit_pre) z_hit_pre(v, s);
+                        z_trigger(v, 0.9f);
+                        if (z_hit_post) z_hit_post(v, s);
+                    } else if (z_lock_only) {
+                        z_lock_only(v, s);
+                    }
+                }
                 z_lane_pos[v] = (s + 1) % (int)n;
             }
             z_step_v = z_lane_disp[0];

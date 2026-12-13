@@ -5,15 +5,29 @@
  * PRESET = engine preset (Drums ANA / Drums FM; more later)
  * ENV = ADSR shape (K1-4=A/D/S/R, SELECT=amp/filter/pitch)
  * LFO = sticky LFO stubs · EDIT = tone/FM params
- * Black keys 1..8 = track select · ALGO = drum voice/kind on current track */
+ * Black keys 1..8 = track select · ALGO = drum voice/kind on current track
+ * P-locks: hold ON white step + turn EDIT/ENV/LFO K1–K4; hold+GLO clears */
 #include "fastmath.h"
 #include "gm_core.c"
 #include "euclid.c"
 #include "touch.h"
 
-#define SET_MAGIC 0x474D3042u /* GM0B — independent track synth slots */
+#define SET_MAGIC 0x474D3043u /* GM0C — per-step parameter locks */
 enum { ENGINE_ANA = 0, ENGINE_FM = 1, PRESET_N = 2 };
 #define Z_MAX_TRACKS 8
+#define PLOCK_SLOTS 3  /* fits under PLAT_STORE_MAX (~3840); sizeof ~3580 */
+enum {
+    PL_NONE = 0,
+    PL_PARAM = 1,   /* id = synth param index */
+    PL_ADSR = 2,    /* id = dest * Z_NADSR + which */
+    PL_LFO_R = 3,
+    PL_LFO_D = 4
+};
+typedef struct {
+    uint8_t kind;
+    uint8_t id;
+    int16_t val;
+} plock_t;
 typedef struct {
     uint32_t magic;
     int16_t bpm;
@@ -31,6 +45,7 @@ typedef struct {
     int16_t lfo_rate[Z_MAX_TRACKS];   /* 1..100 — stub until LFO DSP */
     int16_t lfo_depth[Z_MAX_TRACKS];  /* 0..100 */
     int16_t adsr[Z_MAX_TRACKS][Z_NDEST][Z_NADSR];
+    plock_t plock[Z_MAX_TRACKS][Z_MAX_STEPS][PLOCK_SLOTS];
 } settings_t;
 
 static settings_t set;
@@ -60,13 +75,21 @@ static struct {
     uint32_t spoke_t0;      /* plat_ms at phase start */
     int8_t trig_step;       /* step index while PANEL_TRIG; -1 none */
     int8_t hold_key;        /* white-key long-press candidate; -1 none */
-    uint8_t hold_fired;     /* 1 once hold opened TRIG (ignore until release) */
+    uint8_t hold_fired;     /* 0=none 1=TRIG opened 2=p-lock used (skip TRIG) */
     uint32_t hold_t0;
     char msg[2][24];
     uint32_t msg_until;
 } ui;
 
 #define TRIG_HOLD_MS 450u
+#define HOLD_TRIG  1u
+#define HOLD_PLOCK 2u
+
+/* P-lock apply scratch (audio thread / render path). */
+static int16_t pl_snap_params[Z_PARAM_MAX];
+static int16_t pl_snap_adsr[Z_NDEST][Z_NADSR];
+static int16_t pl_snap_lfo_r, pl_snap_lfo_d;
+static uint8_t pl_snap_mask; /* bit0=params bit1=adsr bit2=lfo */
 
 static int step_page_now(void);
 
@@ -365,6 +388,173 @@ static int white_to_step(int key)
     return s;
 }
 
+static int plock_hold_step(void)
+{
+    int s;
+    if (ui.hold_key < 0 || set.mode != MODE_SEQ) return -1;
+    s = white_to_step((int)ui.hold_key);
+    if (s < 0) return -1;
+    return s; /* ON or OFF — Elektron-style lock on empty steps too */
+}
+
+static int plock_count_step(int tr, int step)
+{
+    int i, c = 0;
+    if (tr < 0 || tr >= Z_MAX_TRACKS || step < 0 || step >= Z_MAX_STEPS) return 0;
+    for (i = 0; i < PLOCK_SLOTS; i++)
+        if (set.plock[tr][step][i].kind != PL_NONE) c++;
+    return c;
+}
+
+static int plock_count_track(int tr)
+{
+    int s, c = 0;
+    for (s = 0; s < Z_MAX_STEPS; s++)
+        c += plock_count_step(tr, s);
+    return c;
+}
+
+static void plock_clear_step(int tr, int step)
+{
+    int i;
+    if (tr < 0 || tr >= Z_MAX_TRACKS || step < 0 || step >= Z_MAX_STEPS) return;
+    for (i = 0; i < PLOCK_SLOTS; i++) {
+        set.plock[tr][step][i].kind = PL_NONE;
+        set.plock[tr][step][i].id = 0;
+        set.plock[tr][step][i].val = 0;
+    }
+    mark_dirty();
+}
+
+static void plock_upsert(int tr, int step, uint8_t kind, uint8_t id, int16_t val)
+{
+    plock_t *slots;
+    int i, empty = -1;
+    if (tr < 0 || tr >= Z_MAX_TRACKS || step < 0 || step >= Z_MAX_STEPS) return;
+    if (kind == PL_NONE) return;
+    slots = set.plock[tr][step];
+    for (i = 0; i < PLOCK_SLOTS; i++) {
+        if (slots[i].kind == kind && slots[i].id == id) {
+            slots[i].val = val;
+            mark_dirty();
+            return;
+        }
+        if (slots[i].kind == PL_NONE && empty < 0) empty = i;
+    }
+    if (empty < 0) empty = 0;
+    slots[empty].kind = kind;
+    slots[empty].id = id;
+    slots[empty].val = val;
+    mark_dirty();
+}
+
+static void plock_preview_restore(int tr)
+{
+    int i, d, w;
+    if (tr < 0 || tr >= Z_MAX_TRACKS) return;
+    for (i = 0; i < z_param_count(tr); i++)
+        z_param_set(tr, i, set.params[tr][i]);
+    for (d = 0; d < Z_NDEST; d++)
+        for (w = 0; w < Z_NADSR; w++)
+            z_adsr_set(tr, d, w, set.adsr[tr][d][w]);
+}
+
+static void plock_pre_hit(int track, int step)
+{
+    plock_t *slots;
+    int i, d, w, need_p = 0, need_a = 0, need_l = 0;
+    pl_snap_mask = 0;
+    if (track < 0 || track >= Z_MAX_TRACKS || step < 0 || step >= Z_MAX_STEPS) return;
+    slots = set.plock[track][step];
+    for (i = 0; i < PLOCK_SLOTS; i++) {
+        if (slots[i].kind == PL_PARAM) need_p = 1;
+        else if (slots[i].kind == PL_ADSR) need_a = 1;
+        else if (slots[i].kind == PL_LFO_R || slots[i].kind == PL_LFO_D) need_l = 1;
+    }
+    if (!need_p && !need_a && !need_l) return;
+    if (need_p) {
+        for (i = 0; i < Z_PARAM_MAX; i++)
+            pl_snap_params[i] = (int16_t)z_param_get(track, i);
+        pl_snap_mask |= 1u;
+    }
+    if (need_a) {
+        for (d = 0; d < Z_NDEST; d++)
+            for (w = 0; w < Z_NADSR; w++)
+                pl_snap_adsr[d][w] = (int16_t)z_adsr_get(track, d, w);
+        pl_snap_mask |= 2u;
+    }
+    if (need_l) {
+        pl_snap_lfo_r = set.lfo_rate[track];
+        pl_snap_lfo_d = set.lfo_depth[track];
+        pl_snap_mask |= 4u;
+    }
+    for (i = 0; i < PLOCK_SLOTS; i++) {
+        uint8_t knd = slots[i].kind;
+        uint8_t id = slots[i].id;
+        int16_t val = slots[i].val;
+        if (knd == PL_PARAM && id < (uint8_t)z_param_count(track))
+            z_param_set(track, (int)id, val);
+        else if (knd == PL_ADSR) {
+            int dest = (int)id / Z_NADSR, which = (int)id % Z_NADSR;
+            if (dest >= 0 && dest < Z_NDEST)
+                z_adsr_set(track, dest, which, val);
+        } else if (knd == PL_LFO_R)
+            set.lfo_rate[track] = val;
+        else if (knd == PL_LFO_D)
+            set.lfo_depth[track] = val;
+    }
+}
+
+static void plock_post_hit(int track, int step)
+{
+    int i, d, w;
+    (void)step;
+    if (track < 0 || track >= Z_MAX_TRACKS || !pl_snap_mask) return;
+    if (pl_snap_mask & 1u) {
+        for (i = 0; i < z_param_count(track); i++)
+            z_param_set(track, i, pl_snap_params[i]);
+    }
+    if (pl_snap_mask & 2u) {
+        for (d = 0; d < Z_NDEST; d++)
+            for (w = 0; w < Z_NADSR; w++)
+                z_adsr_set(track, d, w, pl_snap_adsr[d][w]);
+    }
+    if (pl_snap_mask & 4u) {
+        set.lfo_rate[track] = pl_snap_lfo_r;
+        set.lfo_depth[track] = pl_snap_lfo_d;
+    }
+    pl_snap_mask = 0;
+}
+
+/* Trigless lock: OFF step with locks — bake into track base (Elektron lock trig). */
+static void plock_lock_only(int track, int step)
+{
+    plock_t *slots;
+    int i;
+    if (track < 0 || track >= Z_MAX_TRACKS || step < 0 || step >= Z_MAX_STEPS) return;
+    if (!plock_count_step(track, step)) return;
+    slots = set.plock[track][step];
+    for (i = 0; i < PLOCK_SLOTS; i++) {
+        uint8_t knd = slots[i].kind;
+        uint8_t id = slots[i].id;
+        int16_t val = slots[i].val;
+        if (knd == PL_PARAM && id < (uint8_t)z_param_count(track)) {
+            z_param_set(track, (int)id, val);
+            set.params[track][id] = val;
+        } else if (knd == PL_ADSR) {
+            int dest = (int)id / Z_NADSR, which = (int)id % Z_NADSR;
+            if (dest >= 0 && dest < Z_NDEST) {
+                z_adsr_set(track, dest, which, val);
+                set.adsr[track][dest][which] = val;
+            }
+        } else if (knd == PL_LFO_R) {
+            set.lfo_rate[track] = val;
+        } else if (knd == PL_LFO_D) {
+            set.lfo_depth[track] = val;
+        }
+    }
+}
+
 static const char *voice_say(int v)
 {
     static const char *shortn[Z_NVOICE] = {
@@ -635,18 +825,22 @@ void app_say(const char *a, const char *b)
 static void settings_capture(void)
 {
     int v, i;
+    int skip_sound = (ui.hold_key >= 0 && ui.hold_fired == HOLD_PLOCK);
     for (v = 0; v < Z_MAX_TRACKS; v++) {
         z_lane_t L;
         z_lane_get(v, &L);
         set.k[v] = L.k; set.n[v] = L.n; set.rot[v] = L.rotation; set.euc[v] = L.euclidean;
         set.pat[v] = z_pattern()[v];
-        for (i = 0; i < Z_PARAM_MAX; i++)
-            set.params[v][i] = (int16_t)z_param_get(v, i);
+        if (!skip_sound) {
+            for (i = 0; i < Z_PARAM_MAX; i++)
+                set.params[v][i] = (int16_t)z_param_get(v, i);
+        }
     }
-    z_adsr_snapshot(set.adsr);
+    if (!skip_sound)
+        z_adsr_snapshot(set.adsr);
     set.bpm = (int16_t)z_bpm();
     set.swing = (int8_t)z_swing();
-    /* track_voice / track_engine / mode are UI state — leave them */
+    /* track_voice / track_engine / mode / plock are UI state — leave them */
 }
 
 static void settings_defaults(void)
@@ -672,6 +866,15 @@ static void settings_defaults(void)
             set.params[v][i] = (int16_t)z_param_get(v, i);
         set.lfo_rate[v] = 50;
         set.lfo_depth[v] = 0;
+        {
+            int s, j;
+            for (s = 0; s < Z_MAX_STEPS; s++)
+                for (j = 0; j < PLOCK_SLOTS; j++) {
+                    set.plock[v][s][j].kind = PL_NONE;
+                    set.plock[v][s][j].id = 0;
+                    set.plock[v][s][j].val = 0;
+                }
+        }
     }
     z_adsr_snapshot(set.adsr);
 }
@@ -811,6 +1014,8 @@ void app_init(void)
     z_init(44117.65f, 0x5EEDu);
 #endif
     settings_load();
+    z_set_hit_hooks(plock_pre_hit, plock_post_hit);
+    z_set_lock_only_hook(plock_lock_only);
 }
 
 void app_ui_init(void) { ui.redraw = 1; }
@@ -1393,11 +1598,11 @@ static void input(void)
                 /* Extra black keys beyond 8 tracks: ignore. */
             } else {
                 queue_pend(v, (float)vel / 127.0f);
-                /* SEQ: arm long-press on a lit (ON) white-key step. */
-                if (wi >= 0 && set.mode == MODE_SEQ && ui.panel == PANEL_MAIN) {
+                /* SEQ: arm hold on any in-range white step (ON or OFF) for p-locks;
+                 * TRIG long-press still requires ON (see below). */
+                if (wi >= 0 && set.mode == MODE_SEQ && ui.panel != PANEL_TRIG) {
                     int s = white_to_step((int)k);
-                    uint32_t mask = z_lane_mask(v);
-                    if (s >= 0 && (mask & (1u << s))) {
+                    if (s >= 0) {
                         ui.hold_key = (int8_t)k;
                         ui.hold_t0 = plat_ms();
                         ui.hold_fired = 0;
@@ -1409,10 +1614,12 @@ static void input(void)
             ui.redraw = 1;
         }
     }
-    /* Long-press → empty TRIG dialog for that hit step. */
+    /* Release / long-press TRIG (skip if p-lock used this hold). */
     if (ui.hold_key >= 0) {
         uint32_t hbit = 1u << (uint32_t)ui.hold_key;
         if (!(keys & hbit)) {
+            if (ui.hold_fired == HOLD_PLOCK)
+                plock_preview_restore(cur_voice());
             ui.hold_key = -1;
             ui.hold_fired = 0;
         } else if (!ui.hold_fired
@@ -1426,7 +1633,7 @@ static void input(void)
                 set_panel(PANEL_TRIG);
                 app_say("TRIG", "STEP");
             }
-            ui.hold_fired = 1;
+            ui.hold_fired = HOLD_TRIG;
         }
     }
 
@@ -1471,14 +1678,16 @@ static void input(void)
                 app_say("LFO", voice_say(set.voice));
             }
             break;
-        case B_GLO:
-            z_clear();
-            z_lane_set_euclid(v, 0, set.n[v] ? set.n[v] : 16, 0);
-            arm_tracks();
-            settings_capture();
-            mark_dirty();
-            app_say("CLEAR", voice_say(set.voice));
+        case B_GLO: {
+            int pls = plock_hold_step();
+            if (pls >= 0) {
+                plock_clear_step(cur_voice(), pls);
+                ui.hold_fired = HOLD_PLOCK;
+                app_say("UNLOCK", "");
+            }
+            /* Else reserved — pattern clear still disabled. */
             break;
+        }
         case B_EDIT:
             if (ui.panel == PANEL_EDIT) {
                 set_panel(PANEL_MAIN);
@@ -1537,17 +1746,30 @@ static void input(void)
                 app_say(dest_say(d), "");
             } else if ((int)k >= EN_K1 && (int)k <= EN_K4) {
                 int which = (int)k - EN_K1;
+                int pls = plock_hold_step();
                 int cur = z_adsr_get(v, (int)ui.env_dest, which);
                 int nv = clampi(cur + (int)e, 0, 100);
                 if (nv != cur) {
-                    z_adsr_set(v, (int)ui.env_dest, which, nv);
-                    settings_capture();
-                    mark_dirty();
-                    if (!z_playing())
-                        queue_pend(v, 0.9f);
-                    if (!z_playing()) {
-                        static const char *const NM[4] = { "ATK", "DCY", "SUS", "REL" };
-                        app_say(NM[which], "");
+                    if (pls >= 0) {
+                        plock_upsert(v, pls, PL_ADSR,
+                                     (uint8_t)((int)ui.env_dest * Z_NADSR + which),
+                                     (int16_t)nv);
+                        z_adsr_set(v, (int)ui.env_dest, which, nv); /* preview */
+                        ui.hold_fired = HOLD_PLOCK;
+                        {
+                            static const char *const NM[4] = { "ATK", "DCY", "SUS", "REL" };
+                            app_say("LOCK", NM[which]);
+                        }
+                    } else {
+                        z_adsr_set(v, (int)ui.env_dest, which, nv);
+                        settings_capture();
+                        mark_dirty();
+                        if (!z_playing())
+                            queue_pend(v, 0.9f);
+                        if (!z_playing()) {
+                            static const char *const NM[4] = { "ATK", "DCY", "SUS", "REL" };
+                            app_say(NM[which], "");
+                        }
                     }
                 }
             }
@@ -1568,37 +1790,78 @@ static void input(void)
                 }
             } else if ((int)k >= EN_K1 && (int)k <= EN_K4) {
                 int idx = (int)ui.param_page * 4 + ((int)k - EN_K1);
+                int pls = plock_hold_step();
                 if (idx >= 0 && idx < cnt) {
                     const z_param_def_t *d = z_param_def(v, idx);
                     int step = (d->max - d->min > 60) ? 2 : 1;
                     int nv = clampi(z_param_get(v, idx) + (int)e * step, d->min, d->max);
                     if (nv != z_param_get(v, idx)) {
-                        z_param_set(v, idx, nv);
-                        settings_capture();
-                        mark_dirty();
-                        if (!z_playing())
-                            queue_pend(v, 0.9f);
-                        if (!z_playing())
-                            app_say(d->name, "");
+                        if (pls >= 0) {
+                            plock_upsert(v, pls, PL_PARAM, (uint8_t)idx, (int16_t)nv);
+                            z_param_set(v, idx, nv); /* preview */
+                            ui.hold_fired = HOLD_PLOCK;
+                            app_say("LOCK", d->name);
+                            if (!z_playing())
+                                queue_pend(v, 0.9f);
+                        } else {
+                            z_param_set(v, idx, nv);
+                            settings_capture();
+                            mark_dirty();
+                            if (!z_playing())
+                                queue_pend(v, 0.9f);
+                            if (!z_playing())
+                                app_say(d->name, "");
+                        }
                     }
                 }
             }
             continue;
         }
         if (ui.panel == PANEL_LFO) {
+            int pls = plock_hold_step();
             if ((int)k == EN_K1) {
-                int nv = clampi((int)set.lfo_rate[v] + (int)e, 1, 100);
-                if (nv != set.lfo_rate[v]) {
-                    set.lfo_rate[v] = (int16_t)nv;
-                    mark_dirty();
-                    if (!z_playing()) app_say("RATE", "");
+                int base = (int)set.lfo_rate[v];
+                int nv;
+                if (pls >= 0) {
+                    int i;
+                    for (i = 0; i < PLOCK_SLOTS; i++)
+                        if (set.plock[v][pls][i].kind == PL_LFO_R)
+                            base = set.plock[v][pls][i].val;
+                }
+                nv = clampi(base + (int)e, 1, 100);
+                if (nv != base) {
+                    if (pls >= 0) {
+                        plock_upsert(v, pls, PL_LFO_R, 0, (int16_t)nv);
+                        set.lfo_rate[v] = (int16_t)nv;
+                        ui.hold_fired = HOLD_PLOCK;
+                        app_say("LOCK", "RATE");
+                    } else {
+                        set.lfo_rate[v] = (int16_t)nv;
+                        mark_dirty();
+                        if (!z_playing()) app_say("RATE", "");
+                    }
                 }
             } else if ((int)k == EN_K2) {
-                int nv = clampi((int)set.lfo_depth[v] + (int)e, 0, 100);
-                if (nv != set.lfo_depth[v]) {
-                    set.lfo_depth[v] = (int16_t)nv;
-                    mark_dirty();
-                    if (!z_playing()) app_say("DEPTH", "");
+                int base = (int)set.lfo_depth[v];
+                int nv;
+                if (pls >= 0) {
+                    int i;
+                    for (i = 0; i < PLOCK_SLOTS; i++)
+                        if (set.plock[v][pls][i].kind == PL_LFO_D)
+                            base = set.plock[v][pls][i].val;
+                }
+                nv = clampi(base + (int)e, 0, 100);
+                if (nv != base) {
+                    if (pls >= 0) {
+                        plock_upsert(v, pls, PL_LFO_D, 0, (int16_t)nv);
+                        set.lfo_depth[v] = (int16_t)nv;
+                        ui.hold_fired = HOLD_PLOCK;
+                        app_say("LOCK", "DEPTH");
+                    } else {
+                        set.lfo_depth[v] = (int16_t)nv;
+                        mark_dirty();
+                        if (!z_playing()) app_say("DEPTH", "");
+                    }
                 }
             }
             continue;
@@ -1727,6 +1990,8 @@ int app_expect(const char *what, int *got)
     if (!strcmp(what, "edit")) { *got = (ui.panel == PANEL_EDIT); return 1; }
     if (!strcmp(what, "panel")) { *got = ui.panel; return 1; }
     if (!strcmp(what, "trig")) { *got = (ui.panel == PANEL_TRIG); return 1; }
+    if (!strcmp(what, "plocks")) { *got = plock_count_track(v); return 1; }
+    if (!strcmp(what, "plock0")) { *got = plock_count_step(v, 0); return 1; }
     if (!strcmp(what, "tstep")) { *got = (int)ui.trig_step; return 1; }
     if (!strcmp(what, "ppage")) { *got = ui.param_page; return 1; }
     if (!strcmp(what, "edest")) { *got = ui.env_dest; return 1; }

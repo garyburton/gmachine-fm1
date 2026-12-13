@@ -21,17 +21,16 @@ Back up flash with M-Flasher first. Never erase `0x0–0x3FFF`.
 | LFO | sticky **LFO** page (RATE / DEPTH stubs; LED sticky) |
 | EDIT | sticky **tone / FM** params for current voice (LED sticky) |
 | K1–K4 | SEQ: k / n / rot / swing · EDIT: tone · ENV: A/D/S/R · LFO: rate/depth |
-| GLO | clear current voice pattern |
+| GLO | noop alone; **hold a step + GLO** clears that step’s parameter locks |
 | SAVE | store settings |
 | OCT− / OCT+ | **LIVE**: track count −/+ (min 1, max 8) · **SEQ** when n>16: step page 1 / 2 |
-| ALGO | select track (1…n) |
-| Black keys | set drum **kind** for the current track (same kind allowed on multiple tracks). Auditions when stopped; silent while playing |
-| White keys | audition current voice; SEQ LEDs = step bank |
+| ALGO | drum **kind** on the current track (Kick…Clap) |
+| Black keys | **track select** 1…8 left→right (may expand `n_tracks`). Sticky LED = current track |
+| White keys | audition current voice; SEQ LEDs = step bank; hold a step for p-locks / TRIG |
 
-### Black keys (left → right)
+### ALGO drum kinds (order)
 
-Kick · Snare · CH · OH · Tom L · Tom M · Tom H · Crash · Ride · Clap  
-(11th black unused)
+Kick · Snare · CH · OH · Tom L · Tom M · Tom H · Crash · Ride · Clap
 
 ## Sound edit
 
@@ -50,14 +49,28 @@ Amp is a one-shot A→D→R. ENV knobs reshape while a note is sounding.
 
 Up to **8 tracks**. Each track is an independent lane: its own steps, ANA/FM
 engine, drum voice **kind**, and synth voice (two tracks may both be Kick).
-**LIVE** lists tracks; **OCT±** change the count. **ALGO** selects the active
-track; SEQ geometry edits that track. Black keys set the current track’s drum
-kind without stealing it from other tracks. New tracks start empty (k=0) —
-raise **k** or toggle steps to hear them. Free-running clock; no shared bar gaps.
+**LIVE** lists tracks; **OCT±** change the count. **Black keys** select the active
+track; **ALGO** sets that track’s drum kind. SEQ geometry edits the current track.
+New tracks start empty (k=0) — raise **k** to hear them. Free-running clock; no shared bar gaps.
 
 When **n > 16**, whites are a bank: page 1 = 0–15, page 2 = 16…n−1. Playing
 auto-follows the playhead; stopped uses OCT± (**OCT−** / **OCT+** LEDs). Hits
 bright; empty in-range steps dim.
+
+### Parameter locks
+
+Elektron-style, per track, up to **3** locks per step:
+
+1. SEQ mode — hold any in-range **white** step (ON or OFF).
+2. Open **EDIT**, **ENV**, or **LFO**.
+3. Turn **K1–K4** — locks whatever those knobs control now (`LOCK …`).
+4. **Hold step + GLO** clears that step’s locks (`UNLOCK`).
+
+ON steps apply locks around the hit then restore the track base. OFF steps act
+like Elektron lock trigs: no sound, but params bake into the track for following
+hits. SEQ Euclid knobs (k / n / rot / swing) are never p-locked.
+
+Long-press an **ON** white step (without turning a knob) opens the TRIG dialog stub.
 
 ## Sound
 

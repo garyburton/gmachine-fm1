@@ -110,6 +110,12 @@ void z_adsr_snapshot(int16_t out[Z_NTRACK][Z_NDEST][Z_NADSR]);
 void z_adsr_restore(const int16_t in[Z_NTRACK][Z_NDEST][Z_NADSR]);
 
 void z_trigger(int track, float velocity);
+/* Optional hooks around sequencer hits (parameter locks). pre runs before
+ * z_trigger when the step is ON; post runs after. lock_only runs when the
+ * step is OFF but the app still wants to apply trigless locks. NULL = unused. */
+typedef void (*z_hit_hook_fn)(int track, int step);
+void z_set_hit_hooks(z_hit_hook_fn pre, z_hit_hook_fn post);
+void z_set_lock_only_hook(z_hit_hook_fn lock_only);
 float z_render_one(void);
 void z_render_samples(float *dst, int n);
 void z_silence(void);
