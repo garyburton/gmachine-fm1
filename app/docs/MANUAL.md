@@ -47,10 +47,10 @@ Amp is a one-shot A→D→R. ENV knobs reshape while a note is sounding.
 
 ## Sequencer
 
-Up to **8 tracks**. Each track is an independent lane: its own steps, ANA/FM
+Up to **8 tracks** (boot **4**: track 1 = Kick E(4,16); tracks 2–4 empty). Each track is an independent lane: its own steps, ANA/FM
 engine, drum voice **kind**, and synth voice (two tracks may both be Kick).
 **LIVE** lists tracks; **OCT±** change the count. **Black keys** select the active
-track; **ALGO** sets that track’s drum kind. SEQ geometry edits the current track.
+track (default current = track 1); **ALGO** sets that track’s drum kind. SEQ geometry edits the current track.
 New tracks start empty (k=0) — raise **k** to hear them. Free-running clock; no shared bar gaps.
 
 When **n > 16**, whites are a bank: page 1 = 0–15, page 2 = 16…n−1. Playing

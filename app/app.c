@@ -12,7 +12,7 @@
 #include "euclid.c"
 #include "touch.h"
 
-#define SET_MAGIC 0x474D3043u /* GM0C — per-step parameter locks */
+#define SET_MAGIC 0x474D3044u /* GM0D — default 4 tracks (1 patterned, 2–4 empty) */
 enum { ENGINE_ANA = 0, ENGINE_FM = 1, PRESET_N = 2 };
 #define Z_MAX_TRACKS 8
 #define PLOCK_SLOTS 3  /* fits under PLAT_STORE_MAX (~3840); sizeof ~3580 */
@@ -849,8 +849,8 @@ static void settings_defaults(void)
     set.magic = SET_MAGIC;
     set.bpm = 120; set.swing = 0; set.voice = Z_KICK; set.mode = MODE_SEQ;
     set.engine = ENGINE_ANA;
-    set.n_tracks = 1;
-    set.cur_track = 0;
+    set.n_tracks = 4;          /* tracks 1–4; UI shows 1-based */
+    set.cur_track = 0;         /* current = track 1 */
     for (t = 0; t < Z_MAX_TRACKS; t++) {
         set.track_voice[t] = (int8_t)Z_DISPLAY_ORDER[t % Z_NVOICE];
         set.track_engine[t] = ENGINE_ANA;
@@ -875,6 +875,15 @@ static void settings_defaults(void)
                     set.plock[v][s][j].val = 0;
                 }
         }
+    }
+    /* Track 1 keeps core boot Kick E(4,16). Tracks 2–4 empty sequences. */
+    for (v = 1; v < 4; v++) {
+        set.k[v] = 0;
+        set.n[v] = 16;
+        set.rot[v] = 0;
+        set.euc[v] = 1;
+        set.pat[v] = 0;
+        z_lane_set_euclid(v, 0, 16, 0);
     }
     z_adsr_snapshot(set.adsr);
 }

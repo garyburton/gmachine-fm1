@@ -3,6 +3,8 @@ wait 600
 shot boot.png
 expect bpm 120
 expect mode 1
+expect ntracks 4
+expect track 0
 expect k 4
 expect n 16
 expect voice 0
@@ -125,14 +127,14 @@ expect peak_db_min -40
 tap PLAY
 wait 50
 expect playing 0
-# multi-track: LIVE OCT+ adds a track; black keys select track; ALGO = voice
+# multi-track: boot has 4 tracks; black keys select track; ALGO = voice
 tap SEQ
 wait 30
 expect mode 0
-expect ntracks 1
-tap OCT+
-wait 30
-expect ntracks 2
+expect ntracks 4
+expect track 0
+tapkey b1
+wait 40
 expect track 1
 tapkey b0
 wait 40
@@ -142,11 +144,11 @@ wait 30
 expect mode 1
 
 
-# independence: already 2 tracks; Kick on both; separate k
+# independence: 4 tracks; Kick on both; separate k
 tap SEQ
 wait 30
 expect mode 0
-expect ntracks 2
+expect ntracks 4
 tapkey b1
 wait 40
 expect track 1
