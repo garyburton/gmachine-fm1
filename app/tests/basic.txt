@@ -125,7 +125,7 @@ expect peak_db_min -40
 tap PLAY
 wait 50
 expect playing 0
-# multi-track: LIVE OCT+ adds a track; ALGO selects
+# multi-track: LIVE OCT+ adds a track; black keys select track; ALGO = voice
 tap SEQ
 wait 30
 expect mode 0
@@ -134,8 +134,8 @@ tap OCT+
 wait 30
 expect ntracks 2
 expect track 1
-turn ALGO -1
-wait 30
+tapkey b0
+wait 40
 expect track 0
 tap SEQ
 wait 30
@@ -147,15 +147,16 @@ tap SEQ
 wait 30
 expect mode 0
 expect ntracks 2
-turn ALGO 1
-wait 30
+tapkey b1
+wait 40
 expect track 1
-tapkey b0
+# track 1 default kind is Snare (display order); ALGO -1 → Kick
+turn ALGO -1
 wait 40
 expect voice 0
 shot indep_live_t2kick.png
-turn ALGO -1
-wait 30
+tapkey b0
+wait 40
 expect track 0
 expect voice 0
 shot indep_live_bothkick.png
@@ -168,8 +169,8 @@ expect mode 1
 shot indep_seq_t1.png
 tap SEQ
 wait 30
-turn ALGO 1
-wait 30
+tapkey b1
+wait 40
 expect track 1
 expect voice 0
 tap SEQ
@@ -180,8 +181,8 @@ expect k 3
 shot indep_seq_t2.png
 tap SEQ
 wait 30
-turn ALGO -1
-wait 30
+tapkey b0
+wait 40
 expect track 0
 expect k 6
 # TRIG dialog: long-press lit white key (ON step) in SEQ

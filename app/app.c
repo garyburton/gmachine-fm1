@@ -4,7 +4,8 @@
  * PLAY run/stop · SELECT BPM (or EDIT/ENV page) · SEQ Euclidean geometry
  * PRESET = engine preset (Drums ANA / Drums FM; more later)
  * ENV = ADSR shape (K1-4=A/D/S/R, SELECT=amp/filter/pitch)
- * LFO = sticky LFO stubs · EDIT = tone/FM params · Black keys = drum voice */
+ * LFO = sticky LFO stubs · EDIT = tone/FM params
+ * Black keys 1..8 = track select · ALGO = drum voice/kind on current track */
 #include "fastmath.h"
 #include "gm_core.c"
 #include "euclid.c"
@@ -454,7 +455,42 @@ static void select_track(int t)
     app_say("TRACK", a);
 }
 
-/* Black key: set this track's drum kind. Patterns stay on the track. */
+/* Grow lane count so black-key track N is valid (silent adds). */
+static void ensure_tracks(int n)
+{
+    while ((int)set.n_tracks < n && (int)set.n_tracks < Z_MAX_TRACKS) {
+        int t = (int)set.n_tracks;
+        int kind = (int)Z_DISPLAY_ORDER[t % Z_NVOICE];
+        set.track_voice[t] = (int8_t)kind;
+        set.track_engine[t] = ENGINE_ANA;
+        set.k[t] = 0;
+        set.n[t] = 16;
+        set.rot[t] = 0;
+        set.euc[t] = 1;
+        set.pat[t] = 0;
+        z_track_set_kind(t, kind);
+        z_track_reset_sound(t);
+        z_voice_set_engine(t, Z_ENGINE_ANA);
+        z_lane_set_euclid(t, 0, 16, 0);
+        {
+            z_lane_t L;
+            z_lane_get(t, &L);
+            L.seq_on = 1;
+            z_lane_set(t, &L);
+        }
+        set.n_tracks++;
+    }
+}
+
+/* Black key L→R: select track 0..7 (expands n_tracks if needed). */
+static void select_track_key(int bi)
+{
+    if (bi < 0 || bi >= Z_MAX_TRACKS) return;
+    ensure_tracks(bi + 1);
+    select_track(bi);
+}
+
+/* Set this track's drum kind. Patterns stay on the track. */
 static void select_voice(int kind)
 {
     int t;
@@ -470,6 +506,23 @@ static void select_voice(int kind)
     mark_dirty();
     ui.param_page = 0;
     app_say(set.engine == ENGINE_FM ? "FM" : "ANA", voice_say(kind));
+}
+
+/* ALGO: step drum kind along Z_DISPLAY_ORDER on the current track. */
+static void nudge_voice(int delta)
+{
+    int di = 0, i, kind = (int)set.voice;
+    if (delta == 0) return;
+    for (i = 0; i < Z_NVOICE; i++) {
+        if ((int)Z_DISPLAY_ORDER[i] == kind) {
+            di = i;
+            break;
+        }
+    }
+    di += delta;
+    while (di < 0) di += Z_NVOICE;
+    di %= Z_NVOICE;
+    select_voice((int)Z_DISPLAY_ORDER[di]);
 }
 
 static void tracks_add(void)
@@ -1330,12 +1383,14 @@ static void input(void)
             int wi = white_index((int)k);
             ui.vel[k] = (uint8_t)vel;
             ui.last_key = (int32_t)k;
-            if (bi >= 0 && bi < Z_NVOICE) {
-                /* Black key: set this track's drum kind (duplicates OK). */
-                select_voice(Z_DISPLAY_ORDER[bi]);
+            if (bi >= 0 && bi < Z_MAX_TRACKS) {
+                /* Black keys L→R: track 1..8 (expands count if needed). */
+                select_track_key(bi);
                 v = cur_voice();
                 if (!z_playing())
                     queue_pend(v, (float)vel / 127.0f);
+            } else if (bi >= 0) {
+                /* Extra black keys beyond 8 tracks: ignore. */
             } else {
                 queue_pend(v, (float)vel / 127.0f);
                 /* SEQ: arm long-press on a lit (ON) white-key step. */
@@ -1555,7 +1610,11 @@ static void input(void)
             break;
         }
         case EN_ALGO:
-            select_track((int)set.cur_track + (int)e);
+            /* Drum voice/kind on the current track (display order). */
+            nudge_voice((int)e);
+            v = cur_voice();
+            if (!z_playing())
+                queue_pend(v, 1.0f);
             break;
         case EN_K1: {
             int n = set.n[v] ? set.n[v] : 16;
@@ -1603,7 +1662,7 @@ static void input(void)
         static const uint8_t BK[11] = PLAT_BLACK_KEYS;
         uint32_t bled = btn | (set_dirty ? 1u << B_SAVE : 0u);
         uint32_t hit = 0, empty = 0, kled, dkeys, vled = 0;
-        int vi, bi;
+        int vi;
         if (ui.panel == PANEL_ENV)
             bled |= 1u << B_ENV;
         else if (ui.panel == PANEL_LFO)
@@ -1619,13 +1678,9 @@ static void input(void)
             else
                 bled |= 1u << B_OCTDN;
         }
-        vi = (int)set.voice; /* drum kind, not track index */
-        for (bi = 0; bi < Z_NVOICE; bi++) {
-            if (Z_DISPLAY_ORDER[bi] == (uint8_t)vi) {
-                vled = 1u << BK[bi];
-                break;
-            }
-        }
+        vi = (int)set.cur_track; /* sticky LED = selected track, not drum kind */
+        if (vi >= 0 && vi < Z_MAX_TRACKS)
+            vled = 1u << BK[vi];
         if (set.mode == MODE_SEQ)
             euclid_led_keys(&hit, &empty);
         kled = keys | hit | vled;
