@@ -34,7 +34,7 @@ extern const uint8_t Z_DISPLAY_ORDER[Z_NVOICE];
 #define Z_BPM_MIN 40
 #define Z_BPM_MAX 250
 
-enum { Z_ENGINE_ANA = 0, Z_ENGINE_FM = 1 };
+enum { Z_ENGINE_ANA = 0, Z_ENGINE_FM = 1, Z_ENGINE_BRAIDS_PITCHED = 2, Z_ENGINE_BRAIDS_DRUM = 3 };
 
 void z_init(float sample_rate_hz, uint32_t seed);
 void z_set_bpm(int bpm);
@@ -43,9 +43,15 @@ void z_set_swing(int percent);          /* 0..50, delays odd 16ths */
 int z_swing(void);
 void z_set_engine(int engine);          /* UI “current” engine mirror */
 int z_engine(void);
-/* Per-track engine so tracks can mix ANA + FM while playing. */
+/* Per-track engine so tracks can mix ANA + FM + Braids while playing. */
 void z_voice_set_engine(int track, int engine);
 int z_voice_engine(int track);
+
+/* Per-track base MIDI note (Braids pitched / drums). 0..127. */
+void z_track_set_note(int track, int note);
+int z_track_note(int track);
+/* Trigger with explicit MIDI note (seq step pitch). */
+void z_trigger_note(int track, float velocity, int midi_note);
 
 void z_set_playing(int on);
 int z_playing(void);

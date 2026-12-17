@@ -24,6 +24,28 @@
 #define z_powf fm_powf
 #endif
 
+#ifdef GM_BRAIDS
+#include "mi/gm_braids.h"
+#else
+/* Stubs for tests/test_core (no Braids link). */
+enum { GM_BRAIDS_PITCHED_N = 8, GM_BRAIDS_DRUM_N = 5, GM_BRAIDS_VOICES = 8 };
+static void gm_braids_init(float s) { (void)s; }
+static void gm_braids_voice_init(int v) { (void)v; }
+static void gm_braids_set_pitched_shape(int v, int s) { (void)v; (void)s; }
+static void gm_braids_set_drum_shape(int v, int s) { (void)v; (void)s; }
+static void gm_braids_set_midi_note(int v, int n) { (void)v; (void)n; }
+static void gm_braids_set_timbre_color(int v, int t, int c) { (void)v; (void)t; (void)c; }
+static void gm_braids_strike(int v) { (void)v; }
+static void gm_braids_render(int v, float *l, float *r, int n)
+{
+    int i; (void)v;
+    if (l) for (i = 0; i < n; i++) l[i] = 0.0f;
+    if (r) for (i = 0; i < n; i++) r[i] = 0.0f;
+}
+static const char *gm_braids_pitched_name(int s) { (void)s; return "CSAW"; }
+static const char *gm_braids_drum_name(int s) { (void)s; return "KICK"; }
+#endif
+
 const char *const Z_VOICE_NAMES[Z_NVOICE] = {
     "KICK", "TOM1", "SNARE", "TOM2", "CLOSED HAT",
     "TOM3", "OPEN HAT", "CRASH", "EXTRA 1", "RIDE",
@@ -40,6 +62,7 @@ static int z_swing_v = 0;
 static int z_engine_v = Z_ENGINE_ANA;
 static uint8_t z_voice_eng[Z_NTRACK];
 static uint8_t z_track_kind_v[Z_NTRACK];
+static uint8_t z_track_note_v[Z_NTRACK];
 static int z_playing_v = 0;
 static int z_step_v = -1;                 /* track-0 display step */
 static float z_step_left = 0.0f;
@@ -321,12 +344,15 @@ void z_init(float sample_rate, uint32_t seed)
         for (ve = 0; ve < Z_NTRACK; ve++) {
             z_voice_eng[ve] = Z_ENGINE_ANA;
             z_track_kind_v[ve] = Z_KICK;
+            z_track_note_v[ve] = 48;
         }
     }
     z_step_v = -1; z_step_left = 0.0f; z_tick_v = 0;
     z_pitch_coeff = z_expf(-1.0f / (0.03f * z_sr));
     z_init_recipes();
+    gm_braids_init(z_sr);
     for (v = 0; v < Z_NTRACK; v++) {
+        gm_braids_voice_init(v);
         z_pat[v] = 0;
         z_lanes[v].k = 0; z_lanes[v].n = 16; z_lanes[v].rotation = 0;
         z_lanes[v].euclidean = 1; z_lanes[v].seq_on = 0;
@@ -372,19 +398,39 @@ int z_swing(void) { return z_swing_v; }
 
 void z_set_engine(int engine)
 {
-    z_engine_v = (engine == Z_ENGINE_FM) ? Z_ENGINE_FM : Z_ENGINE_ANA;
+    if (engine == Z_ENGINE_FM) z_engine_v = Z_ENGINE_FM;
+    else if (engine == Z_ENGINE_BRAIDS_PITCHED) z_engine_v = Z_ENGINE_BRAIDS_PITCHED;
+    else if (engine == Z_ENGINE_BRAIDS_DRUM) z_engine_v = Z_ENGINE_BRAIDS_DRUM;
+    else z_engine_v = Z_ENGINE_ANA;
 }
 int z_engine(void) { return z_engine_v; }
 
 void z_voice_set_engine(int track, int engine)
 {
+    uint8_t e = Z_ENGINE_ANA;
     if (track < 0 || track >= Z_NTRACK) return;
-    z_voice_eng[track] = (engine == Z_ENGINE_FM) ? (uint8_t)Z_ENGINE_FM : (uint8_t)Z_ENGINE_ANA;
+    if (engine == Z_ENGINE_FM) e = Z_ENGINE_FM;
+    else if (engine == Z_ENGINE_BRAIDS_PITCHED) e = Z_ENGINE_BRAIDS_PITCHED;
+    else if (engine == Z_ENGINE_BRAIDS_DRUM) e = Z_ENGINE_BRAIDS_DRUM;
+    z_voice_eng[track] = e;
 }
 int z_voice_engine(int track)
 {
     if (track < 0 || track >= Z_NTRACK) return Z_ENGINE_ANA;
     return (int)z_voice_eng[track];
+}
+
+void z_track_set_note(int track, int note)
+{
+    if (track < 0 || track >= Z_NTRACK) return;
+    if (note < 0) note = 0;
+    if (note > 127) note = 127;
+    z_track_note_v[track] = (uint8_t)note;
+}
+int z_track_note(int track)
+{
+    if (track < 0 || track >= Z_NTRACK) return 48;
+    return (int)z_track_note_v[track];
 }
 
 void z_set_playing(int on)
@@ -724,13 +770,87 @@ static float z_ratio_of(int voice, int idx, float def)
     return x;
 }
 
+static float z_braids_buf[Z_NTRACK][32];
+static int z_braids_pos[Z_NTRACK];
+static int z_braids_avail[Z_NTRACK];
+
+static void z_braids_flush(int v)
+{
+    if (v < 0 || v >= Z_NTRACK) return;
+    z_braids_avail[v] = 0;
+    z_braids_pos[v] = 0;
+}
+
+static float z_braids_tick(int v)
+{
+    float L[32], R[32];
+    float s;
+    int i;
+    if (z_braids_avail[v] <= 0) {
+        for (i = 0; i < 32; i++) L[i] = R[i] = 0.0f;
+        gm_braids_render(v, L, R, 32);
+        for (i = 0; i < 32; i++) z_braids_buf[v][i] = L[i];
+        z_braids_pos[v] = 0;
+        z_braids_avail[v] = 32;
+    }
+    s = z_braids_buf[v][z_braids_pos[v]++];
+    z_braids_avail[v]--;
+    z_adsr_tick_all(v);
+    return s * v_level[v] * v_env[v];
+}
+
+void z_trigger_note(int voice, float velocity, int midi_note)
+{
+    int eng, kind, shape, timbre, color;
+    if (voice < 0 || voice >= Z_NTRACK) return;
+    if (midi_note < 0) midi_note = 0;
+    if (midi_note > 127) midi_note = 127;
+    z_track_note_v[voice] = (uint8_t)midi_note;
+    eng = (int)z_voice_eng[voice];
+    if (eng != Z_ENGINE_BRAIDS_PITCHED && eng != Z_ENGINE_BRAIDS_DRUM) {
+        z_trigger(voice, velocity);
+        return;
+    }
+    if (velocity < 0.0f) velocity = 0.0f;
+    if (velocity > 1.0f) velocity = 1.0f;
+    kind = z_kind(voice);
+    if (eng == Z_ENGINE_BRAIDS_PITCHED) {
+        shape = kind;
+        if (shape < 0) shape = 0;
+        if (shape >= GM_BRAIDS_PITCHED_N) shape = shape % GM_BRAIDS_PITCHED_N;
+        gm_braids_set_pitched_shape(voice, shape);
+    } else {
+        shape = kind;
+        if (shape < 0) shape = 0;
+        if (shape >= GM_BRAIDS_DRUM_N) shape = shape % GM_BRAIDS_DRUM_N;
+        gm_braids_set_drum_shape(voice, shape);
+    }
+    timbre = z_p(voice, 3, 61) * 327; /* TIMBRE 0..100 → ~0..32700 */
+    if (timbre > 32767) timbre = 32767;
+    color = z_p(voice, 4, 50) * 327;
+    if (color > 32767) color = 32767;
+    gm_braids_set_midi_note(voice, midi_note);
+    gm_braids_set_timbre_color(voice, timbre, color);
+    gm_braids_strike(voice);
+    v_vel[voice] = velocity;
+    v_level[voice] = velocity * (float)z_p(voice, 0, 100) * 0.01f;
+    z_adsr_start(voice, Z_DEST_AMP);
+    z_braids_flush(voice);
+}
+
 void z_trigger(int voice, float velocity)
 {
     int16_t semi = 0;
     float tone = 1.0f;
     int kind;
     int t;
+    int eng;
     if (voice < 0 || voice >= Z_NTRACK) return;
+    eng = (int)z_voice_eng[voice];
+    if (eng == Z_ENGINE_BRAIDS_PITCHED || eng == Z_ENGINE_BRAIDS_DRUM) {
+        z_trigger_note(voice, velocity, (int)z_track_note_v[voice]);
+        return;
+    }
     kind = z_kind(voice);
     if (velocity < 0.0f) velocity = 0.0f;
     if (velocity > 1.0f) velocity = 1.0f;
@@ -1202,7 +1322,10 @@ static float z_fm_tick(int v)
 
 static float z_synth_tick(int v)
 {
-    if (z_voice_eng[v] == (uint8_t)Z_ENGINE_FM)
+    int eng = (int)z_voice_eng[v];
+    if (eng == Z_ENGINE_BRAIDS_PITCHED || eng == Z_ENGINE_BRAIDS_DRUM)
+        return z_braids_tick(v);
+    if (eng == Z_ENGINE_FM)
         return z_fm_tick(v);
     return z_ana_tick(v);
 }
@@ -1258,7 +1381,13 @@ float z_render_one(void)
                 if (z_lanes[v].seq_on) {
                     if (z_pat[v] & (1u << s)) {
                         if (z_hit_pre) z_hit_pre(v, s);
-                        z_trigger(v, 0.9f);
+                        {
+                            int eng = (int)z_voice_eng[v];
+                            if (eng == Z_ENGINE_BRAIDS_PITCHED || eng == Z_ENGINE_BRAIDS_DRUM)
+                                z_trigger_note(v, 0.9f, (int)z_track_note_v[v]);
+                            else
+                                z_trigger(v, 0.9f);
+                        }
                         if (z_hit_post) z_hit_post(v, s);
                     } else if (z_lock_only) {
                         z_lock_only(v, s);

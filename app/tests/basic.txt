@@ -251,3 +251,50 @@ wait 30
 tap EDIT
 wait 30
 expect edit 0
+
+# Braids PRESET 2/3 + TRIG pitch (GM0E)
+turn K1 4
+wait 30
+expect k 4
+turn PRESET 2
+wait 30
+expect engine 2
+expect voice 0
+turn ALGO 1
+wait 30
+expect voice 1
+turn PRESET 1
+wait 30
+expect engine 3
+# voice was 1 from pitched; ALGO +2 → 3 within drum set
+turn ALGO 2
+wait 30
+expect voice 3
+turn PRESET -3
+wait 30
+expect engine 0
+# restore ON pattern on track 0 like earlier TRIG smoke
+tapkey b0
+wait 40
+expect track 0
+turn K1 4
+wait 30
+turn PRESET 2
+wait 30
+expect engine 2
+key w0 down
+wait 500
+expect trig 1
+expect tstep 0
+expect note 48
+turn K1 12
+wait 30
+expect note 60
+key w0 up
+wait 30
+tap SEQ
+wait 30
+expect trig 0
+turn PRESET -2
+wait 30
+expect engine 0

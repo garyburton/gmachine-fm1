@@ -1,21 +1,29 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Gary Burton */
-/* Gmachine: Euclidean drum machine on fm1-base.
+/* Gmachine: Euclidean drum + Braids synth on fm1-base.
  * PLAY run/stop · SELECT BPM (or EDIT/ENV page) · SEQ Euclidean geometry
- * PRESET = engine preset (Drums ANA / Drums FM; more later)
+ * PRESET = ANA / FM / Braids pitched / Braids drums
  * ENV = ADSR shape (K1-4=A/D/S/R, SELECT=amp/filter/pitch)
- * LFO = sticky LFO stubs · EDIT = tone/FM params
- * Black keys 1..8 = track select · ALGO = drum voice/kind on current track
- * P-locks: hold ON white step + turn EDIT/ENV/LFO K1–K4; hold+GLO clears */
+ * LFO = sticky LFO stubs · EDIT = tone/FM / Braids Timbre·Color
+ * Black keys 1..8 = track select · ALGO = kind/shape on current track
+ * P-locks: hold white step + EDIT/ENV/LFO K1–K4; hold+GLO clears
+ * TRIG long-press ON: K1 = step pitch (MIDI) for Braids */
+#define GM_BRAIDS 1
 #include "fastmath.h"
 #include "gm_core.c"
 #include "euclid.c"
 #include "touch.h"
 
-#define SET_MAGIC 0x474D3044u /* GM0D — default 4 tracks (1 patterned, 2–4 empty) */
-enum { ENGINE_ANA = 0, ENGINE_FM = 1, PRESET_N = 2 };
+#define SET_MAGIC 0x474D3045u /* GM0E — Braids presets + per-step pitch */
+enum {
+    ENGINE_ANA = 0,
+    ENGINE_FM = 1,
+    ENGINE_BRAIDS_P = 2,
+    ENGINE_BRAIDS_D = 3,
+    PRESET_N = 4
+};
 #define Z_MAX_TRACKS 8
-#define PLOCK_SLOTS 3  /* fits under PLAT_STORE_MAX (~3840); sizeof ~3580 */
+#define PLOCK_SLOTS 3  /* fits under PLAT_STORE_MAX (~3840); sizeof ~3580+notes */
 enum {
     PL_NONE = 0,
     PL_PARAM = 1,   /* id = synth param index */
@@ -46,6 +54,7 @@ typedef struct {
     int16_t lfo_depth[Z_MAX_TRACKS];  /* 0..100 */
     int16_t adsr[Z_MAX_TRACKS][Z_NDEST][Z_NADSR];
     plock_t plock[Z_MAX_TRACKS][Z_MAX_STEPS][PLOCK_SLOTS];
+    int8_t step_note[Z_MAX_TRACKS][Z_MAX_STEPS]; /* MIDI 0..127; Braids TRIG pitch */
 } settings_t;
 
 static settings_t set;
@@ -465,6 +474,12 @@ static void plock_pre_hit(int track, int step)
     int i, d, w, need_p = 0, need_a = 0, need_l = 0;
     pl_snap_mask = 0;
     if (track < 0 || track >= Z_MAX_TRACKS || step < 0 || step >= Z_MAX_STEPS) return;
+    /* Per-step pitch for Braids (and base note mirror for other engines). */
+    {
+        int n = (int)set.step_note[track][step];
+        if (n < 0 || n > 127) n = 48;
+        z_track_set_note(track, n);
+    }
     slots = set.plock[track][step];
     for (i = 0; i < PLOCK_SLOTS; i++) {
         if (slots[i].kind == PL_PARAM) need_p = 1;
@@ -555,19 +570,46 @@ static void plock_lock_only(int track, int step)
     }
 }
 
-static const char *voice_say(int v)
+static const char *voice_say_eng(int eng, int v)
 {
     static const char *shortn[Z_NVOICE] = {
         "KICK", "TOM L", "SNARE", "TOM M", "CH",
         "TOM H", "OH", "CRASH", "CLAP", "RIDE"
     };
+    if (eng == ENGINE_BRAIDS_P)
+        return gm_braids_pitched_name(v);
+    if (eng == ENGINE_BRAIDS_D)
+        return gm_braids_drum_name(v);
     if (v < 0 || v >= Z_NVOICE) return "?";
     return shortn[v];
+}
+
+static const char *voice_say(int v)
+{
+    return voice_say_eng((int)set.engine, v);
+}
+
+static const char *eng_short(int eng)
+{
+    if (eng == ENGINE_FM) return "FM";
+    if (eng == ENGINE_BRAIDS_P) return "BR";
+    if (eng == ENGINE_BRAIDS_D) return "BD";
+    return "ANA";
+}
+
+static int map_engine(int p)
+{
+    if (p == ENGINE_FM) return Z_ENGINE_FM;
+    if (p == ENGINE_BRAIDS_P) return Z_ENGINE_BRAIDS_PITCHED;
+    if (p == ENGINE_BRAIDS_D) return Z_ENGINE_BRAIDS_DRUM;
+    return Z_ENGINE_ANA;
 }
 
 static const char *preset_say(int p)
 {
     if (p == ENGINE_FM) return "DRUMS FM";
+    if (p == ENGINE_BRAIDS_P) return "BRAIDS";
+    if (p == ENGINE_BRAIDS_D) return "BR DRUMS";
     return "DRUMS ANA";
 }
 
@@ -580,8 +622,20 @@ static void apply_preset(int p)
     t = cur_track();
     set.track_engine[t] = (uint8_t)p;
     set.engine = (uint8_t)p;
-    z_set_engine(p == ENGINE_FM ? ENGINE_FM : ENGINE_ANA);
-    z_voice_set_engine(t, p == ENGINE_FM ? Z_ENGINE_FM : Z_ENGINE_ANA);
+    z_set_engine(map_engine(p));
+    z_voice_set_engine(t, map_engine(p));
+    /* Reset kind into legal range for the preset. */
+    if (p == ENGINE_BRAIDS_P) {
+        if (set.track_voice[t] < 0 || set.track_voice[t] >= GM_BRAIDS_PITCHED_N)
+            set.track_voice[t] = 0;
+        set.voice = set.track_voice[t];
+        z_track_set_kind(t, set.voice);
+    } else if (p == ENGINE_BRAIDS_D) {
+        if (set.track_voice[t] < 0 || set.track_voice[t] >= GM_BRAIDS_DRUM_N)
+            set.track_voice[t] = 0;
+        set.voice = set.track_voice[t];
+        z_track_set_kind(t, set.voice);
+    }
     mark_dirty();
     app_say(preset_say(p), "");
 }
@@ -597,13 +651,18 @@ static void sync_cur_from_track(void)
 {
     int t = cur_track();
     int kind = set.track_voice[t];
-    if (kind < 0 || kind >= Z_NVOICE) kind = Z_KICK;
+    int eng = set.track_engine[t];
+    int kmax = Z_NVOICE;
+    if (eng >= PRESET_N) eng = ENGINE_ANA;
+    if (eng == ENGINE_BRAIDS_P) kmax = GM_BRAIDS_PITCHED_N;
+    else if (eng == ENGINE_BRAIDS_D) kmax = GM_BRAIDS_DRUM_N;
+    if (kind < 0 || kind >= kmax) kind = 0;
     set.track_voice[t] = (int8_t)kind;
     set.voice = (int8_t)kind;
-    if (set.track_engine[t] >= PRESET_N) set.track_engine[t] = ENGINE_ANA;
-    set.engine = set.track_engine[t];
-    z_set_engine(set.engine == ENGINE_FM ? ENGINE_FM : ENGINE_ANA);
-    z_voice_set_engine(t, set.engine == ENGINE_FM ? Z_ENGINE_FM : Z_ENGINE_ANA);
+    set.track_engine[t] = (uint8_t)eng;
+    set.engine = (uint8_t)eng;
+    z_set_engine(map_engine(eng));
+    z_voice_set_engine(t, map_engine(eng));
     if (z_track_kind(t) != kind)
         z_track_set_kind(t, kind);
 }
@@ -622,9 +681,11 @@ static void arm_tracks(void)
             int eng = set.track_engine[t];
             if (kind < 0 || kind >= Z_NVOICE) kind = Z_KICK;
             if (eng >= PRESET_N) eng = ENGINE_ANA;
+            if (eng == ENGINE_BRAIDS_P && kind >= GM_BRAIDS_PITCHED_N) kind = 0;
+            if (eng == ENGINE_BRAIDS_D && kind >= GM_BRAIDS_DRUM_N) kind = 0;
             if (z_track_kind(t) != kind)
                 z_track_set_kind(t, kind);
-            z_voice_set_engine(t, eng == ENGINE_FM ? Z_ENGINE_FM : Z_ENGINE_ANA);
+            z_voice_set_engine(t, map_engine(eng));
         }
     }
 }
@@ -680,29 +741,44 @@ static void select_track_key(int bi)
     select_track(bi);
 }
 
-/* Set this track's drum kind. Patterns stay on the track. */
+/* Set this track's drum/Braids kind. Patterns stay on the track. */
 static void select_voice(int kind)
 {
-    int t;
-    if (kind < 0 || kind >= Z_NVOICE) return;
-    t = cur_track();
+    int t = cur_track();
+    int eng = (int)set.track_engine[t];
+    int kmax = Z_NVOICE;
+    if (eng == ENGINE_BRAIDS_P) kmax = GM_BRAIDS_PITCHED_N;
+    else if (eng == ENGINE_BRAIDS_D) kmax = GM_BRAIDS_DRUM_N;
+    if (kind < 0 || kind >= kmax) return;
     set.track_voice[t] = (int8_t)kind;
     set.voice = (int8_t)kind;
     z_track_set_kind(t, kind);
-    z_track_reset_sound(t);
-    z_voice_set_engine(t, set.track_engine[t] == ENGINE_FM ? Z_ENGINE_FM : Z_ENGINE_ANA);
+    if (eng == ENGINE_ANA || eng == ENGINE_FM)
+        z_track_reset_sound(t);
+    z_voice_set_engine(t, map_engine(eng));
     arm_tracks();
     settings_capture();
     mark_dirty();
     ui.param_page = 0;
-    app_say(set.engine == ENGINE_FM ? "FM" : "ANA", voice_say(kind));
+    app_say(preset_say(eng), voice_say(kind));
 }
 
-/* ALGO: step drum kind along Z_DISPLAY_ORDER on the current track. */
+/* ALGO: step kind/shape on the current track. */
 static void nudge_voice(int delta)
 {
     int di = 0, i, kind = (int)set.voice;
+    int eng = (int)set.engine;
+    int kmax = Z_NVOICE;
     if (delta == 0) return;
+    if (eng == ENGINE_BRAIDS_P) kmax = GM_BRAIDS_PITCHED_N;
+    else if (eng == ENGINE_BRAIDS_D) kmax = GM_BRAIDS_DRUM_N;
+    if (eng == ENGINE_BRAIDS_P || eng == ENGINE_BRAIDS_D) {
+        di = kind + delta;
+        while (di < 0) di += kmax;
+        di %= kmax;
+        select_voice(di);
+        return;
+    }
     for (i = 0; i < Z_NVOICE; i++) {
         if ((int)Z_DISPLAY_ORDER[i] == kind) {
             di = i;
@@ -868,12 +944,14 @@ static void settings_defaults(void)
         set.lfo_depth[v] = 0;
         {
             int s, j;
-            for (s = 0; s < Z_MAX_STEPS; s++)
+            for (s = 0; s < Z_MAX_STEPS; s++) {
+                set.step_note[v][s] = 48; /* C3 default */
                 for (j = 0; j < PLOCK_SLOTS; j++) {
                     set.plock[v][s][j].kind = PL_NONE;
                     set.plock[v][s][j].id = 0;
                     set.plock[v][s][j].val = 0;
                 }
+            }
         }
     }
     /* Track 1 keeps core boot Kick E(4,16). Tracks 2–4 empty sequences. */
@@ -896,20 +974,27 @@ static void settings_apply(void)
     z_set_swing(set.swing);
     if (set.n_tracks < 1 || set.n_tracks > Z_MAX_TRACKS) set.n_tracks = 1;
     if (set.cur_track >= set.n_tracks) set.cur_track = 0;
-    if (set.voice < 0 || set.voice >= Z_NVOICE) set.voice = Z_KICK;
     if (set.engine >= PRESET_N) set.engine = ENGINE_ANA;
-    if (set.track_voice[0] < 0 || set.track_voice[0] >= Z_NVOICE)
-        set.track_voice[0] = set.voice;
+    if (set.voice < 0) set.voice = 0;
     for (v = 0; v < Z_MAX_TRACKS; v++) {
         int kind = set.track_voice[v];
         int eng = set.track_engine[v];
-        if (kind < 0 || kind >= Z_NVOICE) kind = Z_KICK;
+        int kmax = Z_NVOICE;
+        int s;
         if (eng >= PRESET_N) eng = ENGINE_ANA;
+        if (eng == ENGINE_BRAIDS_P) kmax = GM_BRAIDS_PITCHED_N;
+        else if (eng == ENGINE_BRAIDS_D) kmax = GM_BRAIDS_DRUM_N;
+        if (kind < 0 || kind >= kmax) kind = 0;
         set.track_voice[v] = (int8_t)kind;
         set.track_engine[v] = (uint8_t)eng;
         z_track_set_kind(v, kind);
-        z_voice_set_engine(v, eng == ENGINE_FM ? Z_ENGINE_FM : Z_ENGINE_ANA);
+        z_voice_set_engine(v, map_engine(eng));
         words[v] = set.pat[v];
+        for (s = 0; s < Z_MAX_STEPS; s++) {
+            int n = (int)set.step_note[v][s];
+            if (n < 0 || n > 127) set.step_note[v][s] = 48;
+        }
+        z_track_set_note(v, (int)set.step_note[v][0]);
     }
     sync_cur_from_track();
     z_pattern_set(words);
@@ -1277,14 +1362,19 @@ static void draw_lfo(void)
 static void draw_trig(void)
 {
     char t[32], num[12];
-    int j;
-    static const char *const ROWS[4] = { "NUDGE", "PROB", "...", "..." };
+    int j, tcur = cur_voice(), step = (int)ui.trig_step;
+    int note = 48;
+    static const char *const ROWS[4] = { "PITCH", "NUDGE", "PROB", "..." };
     static const char *const KLAB[4] = { "K1", "K2", "K3", "K4" };
     uint32_t now = plat_ms();
 
+    if (step < 0 || step >= Z_MAX_STEPS) step = 0;
+    note = (int)set.step_note[tcur][step];
+    if (note < 0 || note > 127) note = 48;
+
     cv_begin(240, 240, UI_BG);
     cv_text(8, 6, &FONT_B, "TRIG", UI_INK);
-    int_text((int32_t)ui.trig_step + 1, num);
+    int_text((int32_t)step + 1, num);
     t[0] = 0;
     text_cat(t, "STEP ");
     text_cat(t, num);
@@ -1302,7 +1392,12 @@ static void draw_trig(void)
         cv_rect(x + 1, y + 1, 110, 76, UI_CARD);
         cv_text(x + 6, y + 8, &FONT_XS, ROWS[j], UI_INK);
         cv_text(x + 6, y + 58, &FONT_XS, KLAB[j], UI_MUTED);
-        cv_text(x + 6, y + 30, &FONT_XS, "—", UI_MUTED);
+        if (j == 0) {
+            int_text((int32_t)note, num);
+            cv_text(x + 6, y + 30, &FONT_B, num, UI_PINK);
+        } else {
+            cv_text(x + 6, y + 30, &FONT_XS, "—", UI_MUTED);
+        }
     }
     cv_blit(0, 0);
 }
@@ -1505,9 +1600,9 @@ static void draw(void)
             else text_cat(row, "  ");
             int_text((int32_t)tix + 1, t); text_cat(row, t);
             text_cat(row, " ");
-            text_cat(row, voice_say(tv));
+            text_cat(row, voice_say_eng(eng, tv));
             text_cat(row, " ");
-            text_cat(row, eng == ENGINE_FM ? "FM" : "ANA");
+            text_cat(row, eng_short(eng));
             cv_text(8, y, &FONT_XS, row, col);
             y += 16;
             if (y > 180) break;
@@ -1875,6 +1970,26 @@ static void input(void)
             }
             continue;
         }
+        if (ui.panel == PANEL_TRIG) {
+            int step = (int)ui.trig_step;
+            if (step < 0 || step >= Z_MAX_STEPS) step = 0;
+            if ((int)k == EN_K1) {
+                int cur = (int)set.step_note[v][step];
+                int nv = clampi(cur + (int)e, 0, 127);
+                if (nv != cur) {
+                    char nbuf[8];
+                    set.step_note[v][step] = (int8_t)nv;
+                    z_track_set_note(v, nv);
+                    mark_dirty();
+                    int_text((int32_t)nv, nbuf);
+                    app_say("PITCH", nbuf);
+                    if (!z_playing())
+                        queue_pend(v, 0.9f);
+                }
+            }
+            /* K2 NUDGE / K3 PROB stubs — reserved. */
+            continue;
+        }
         switch ((int)k) {
         case EN_SELECT: {
             int bpm = clampi(z_bpm() + (int)e, Z_BPM_MIN, Z_BPM_MAX);
@@ -2002,6 +2117,12 @@ int app_expect(const char *what, int *got)
     if (!strcmp(what, "plocks")) { *got = plock_count_track(v); return 1; }
     if (!strcmp(what, "plock0")) { *got = plock_count_step(v, 0); return 1; }
     if (!strcmp(what, "tstep")) { *got = (int)ui.trig_step; return 1; }
+    if (!strcmp(what, "note")) {
+        int s = (int)ui.trig_step;
+        if (s < 0 || s >= Z_MAX_STEPS) s = 0;
+        *got = (int)set.step_note[v][s];
+        return 1;
+    }
     if (!strcmp(what, "ppage")) { *got = ui.param_page; return 1; }
     if (!strcmp(what, "edest")) { *got = ui.env_dest; return 1; }
     if (!strcmp(what, "atk")) { *got = z_adsr_get(v, (int)ui.env_dest, Z_ADSR_A); return 1; }

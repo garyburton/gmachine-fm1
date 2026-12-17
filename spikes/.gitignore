@@ -1,0 +1,7 @@
+# Spike artifacts — keep source + RESULT only
+001-braids-host-render/out/
+001-braids-host-render/render_subset
+001-braids-host-render/build.log
+001-braids-host-render/result.txt
+*.o
+*.wav
