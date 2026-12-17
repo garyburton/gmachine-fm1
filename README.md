@@ -3,7 +3,7 @@
 Euclidean multi-track drum + Braids synth for the **M-VAVE FM-1**, built on
 [**fm1-base**](https://github.com/charlesvestal/fm1-base) (`base/`, git submodule).
 
-**Current:** **0.5.1** on Pages — 4-track boot, ANA/FM drums, Braids pitched + Braids drums,
+**Current:** **0.5.2** on Pages — 4-track boot, ANA/FM drums, Braids pitched + Braids drums, SEL FILTER (stmlib Svf),
 Elektron-style p-locks, TRIG pitch. DSP from [zoomy-fm1](https://github.com/garyburton/zoomy-fm1)
 (Tone.js recipes) + Mutable Instruments **Braids** (MIT) — **no samples**.
 
@@ -18,8 +18,8 @@ Elektron-style p-locks, TRIG pitch. DSP from [zoomy-fm1](https://github.com/gary
 git submodule update --init --recursive
 base/tools/setup_toolchain.sh          # once (Linux x86-64); emsdk separate for --web
 ./build.sh --host                      # host simulator
-./build.sh --web --release 0.5.1       # browser emulator
-./build.sh --release 0.5.1             # device → app/build/gmachine-0.5.1.fwsc
+./build.sh --web --release 0.5.2       # browser emulator
+./build.sh --release 0.5.2             # device → app/build/gmachine-0.5.2.fwsc
 bash tests/run_tests.sh                # core + host script expects
 ```
 

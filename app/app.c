@@ -4,9 +4,9 @@
  * PLAY run/stop · SELECT BPM (or EDIT/ENV page) · SEQ Euclidean geometry
  * PRESET = ANA / FM / Braids pitched / Braids drums
  * ENV = ADSR shape (K1-4=A/D/S/R, SELECT=amp/filter/pitch)
- * LFO = sticky LFO stubs · EDIT = tone/FM / Braids Timbre·Color
+ * LFO = sticky LFO stubs · SEL = FILTER (CUTOFF/RES/MODE) · EDIT = tone/FM / Braids
  * Black keys 1..8 = track select · ALGO = kind/shape on current track
- * P-locks: hold white step + EDIT/ENV/LFO K1–K4; hold+GLO clears
+ * P-locks: hold white step + EDIT/ENV/LFO/FILT K1–K4; hold+GLO clears
  * TRIG long-press ON: K1 = step pitch (MIDI) for Braids */
 #define GM_BRAIDS 1
 #include "fastmath.h"
@@ -14,7 +14,7 @@
 #include "euclid.c"
 #include "touch.h"
 
-#define SET_MAGIC 0x474D3045u /* GM0E — Braids presets + per-step pitch */
+#define SET_MAGIC 0x474D3046u /* GM0F — per-track FILTER page (stmlib Svf) */
 enum {
     ENGINE_ANA = 0,
     ENGINE_FM = 1,
@@ -29,7 +29,8 @@ enum {
     PL_PARAM = 1,   /* id = synth param index */
     PL_ADSR = 2,    /* id = dest * Z_NADSR + which */
     PL_LFO_R = 3,
-    PL_LFO_D = 4
+    PL_LFO_D = 4,
+    PL_FILT = 5     /* id = Z_FILT_CUT/RES/MODE */
 };
 typedef struct {
     uint8_t kind;
@@ -55,13 +56,16 @@ typedef struct {
     int16_t adsr[Z_MAX_TRACKS][Z_NDEST][Z_NADSR];
     plock_t plock[Z_MAX_TRACKS][Z_MAX_STEPS][PLOCK_SLOTS];
     int8_t step_note[Z_MAX_TRACKS][Z_MAX_STEPS]; /* MIDI 0..127; Braids TRIG pitch */
+    uint8_t filt_cut[Z_MAX_TRACKS];
+    uint8_t filt_res[Z_MAX_TRACKS];
+    uint8_t filt_mode[Z_MAX_TRACKS];
 } settings_t;
 
 static settings_t set;
 static uint8_t set_dirty;
 
 enum { MODE_LIVE = 0, MODE_SEQ = 1 };
-enum { PANEL_MAIN = 0, PANEL_EDIT = 1, PANEL_ENV = 2, PANEL_LFO = 3, PANEL_TRIG = 4 };
+enum { PANEL_MAIN = 0, PANEL_EDIT = 1, PANEL_ENV = 2, PANEL_LFO = 3, PANEL_TRIG = 4, PANEL_FILT = 5 };
 
 /* Lighter cyan for labels/chrome — still past the RGB565 near-white trap of #B8E8F8. */
 #define UI_INK   RGB(165, 243, 252)  /* #A5F3FC */
@@ -98,7 +102,9 @@ static struct {
 static int16_t pl_snap_params[Z_PARAM_MAX];
 static int16_t pl_snap_adsr[Z_NDEST][Z_NADSR];
 static int16_t pl_snap_lfo_r, pl_snap_lfo_d;
-static uint8_t pl_snap_mask; /* bit0=params bit1=adsr bit2=lfo */
+static int16_t pl_snap_filt_cut, pl_snap_filt_res;
+static uint8_t pl_snap_filt_mode;
+static uint8_t pl_snap_mask; /* bit0=params bit1=adsr bit2=lfo bit3=filt */
 
 static int step_page_now(void);
 
@@ -471,7 +477,7 @@ static void plock_preview_restore(int tr)
 static void plock_pre_hit(int track, int step)
 {
     plock_t *slots;
-    int i, d, w, need_p = 0, need_a = 0, need_l = 0;
+    int i, d, w, need_p = 0, need_a = 0, need_l = 0, need_f = 0;
     pl_snap_mask = 0;
     if (track < 0 || track >= Z_MAX_TRACKS || step < 0 || step >= Z_MAX_STEPS) return;
     /* Per-step pitch for Braids (and base note mirror for other engines). */
@@ -485,8 +491,9 @@ static void plock_pre_hit(int track, int step)
         if (slots[i].kind == PL_PARAM) need_p = 1;
         else if (slots[i].kind == PL_ADSR) need_a = 1;
         else if (slots[i].kind == PL_LFO_R || slots[i].kind == PL_LFO_D) need_l = 1;
+        else if (slots[i].kind == PL_FILT) need_f = 1;
     }
-    if (!need_p && !need_a && !need_l) return;
+    if (!need_p && !need_a && !need_l && !need_f) return;
     if (need_p) {
         for (i = 0; i < Z_PARAM_MAX; i++)
             pl_snap_params[i] = (int16_t)z_param_get(track, i);
@@ -503,6 +510,12 @@ static void plock_pre_hit(int track, int step)
         pl_snap_lfo_d = set.lfo_depth[track];
         pl_snap_mask |= 4u;
     }
+    if (need_f) {
+        pl_snap_filt_cut = (int16_t)z_filt_get(track, Z_FILT_CUT);
+        pl_snap_filt_res = (int16_t)z_filt_get(track, Z_FILT_RES);
+        pl_snap_filt_mode = (uint8_t)z_filt_get(track, Z_FILT_MODE);
+        pl_snap_mask |= 8u;
+    }
     for (i = 0; i < PLOCK_SLOTS; i++) {
         uint8_t knd = slots[i].kind;
         uint8_t id = slots[i].id;
@@ -517,6 +530,8 @@ static void plock_pre_hit(int track, int step)
             set.lfo_rate[track] = val;
         else if (knd == PL_LFO_D)
             set.lfo_depth[track] = val;
+        else if (knd == PL_FILT)
+            z_filt_set(track, (int)id, val);
     }
 }
 
@@ -537,6 +552,11 @@ static void plock_post_hit(int track, int step)
     if (pl_snap_mask & 4u) {
         set.lfo_rate[track] = pl_snap_lfo_r;
         set.lfo_depth[track] = pl_snap_lfo_d;
+    }
+    if (pl_snap_mask & 8u) {
+        z_filt_set(track, Z_FILT_CUT, pl_snap_filt_cut);
+        z_filt_set(track, Z_FILT_RES, pl_snap_filt_res);
+        z_filt_set(track, Z_FILT_MODE, pl_snap_filt_mode);
     }
     pl_snap_mask = 0;
 }
@@ -566,6 +586,11 @@ static void plock_lock_only(int track, int step)
             set.lfo_rate[track] = val;
         } else if (knd == PL_LFO_D) {
             set.lfo_depth[track] = val;
+        } else if (knd == PL_FILT) {
+            z_filt_set(track, (int)id, val);
+            if (id == Z_FILT_CUT) set.filt_cut[track] = (uint8_t)val;
+            else if (id == Z_FILT_RES) set.filt_res[track] = (uint8_t)val;
+            else set.filt_mode[track] = (uint8_t)val;
         }
     }
 }
@@ -912,8 +937,18 @@ static void settings_capture(void)
                 set.params[v][i] = (int16_t)z_param_get(v, i);
         }
     }
-    if (!skip_sound)
+    if (!skip_sound) {
+        int16_t fc[Z_MAX_TRACKS], fr[Z_MAX_TRACKS];
+        uint8_t fm[Z_MAX_TRACKS];
+        int t;
         z_adsr_snapshot(set.adsr);
+        z_filt_snapshot(fc, fr, fm);
+        for (t = 0; t < Z_MAX_TRACKS; t++) {
+            set.filt_cut[t] = (uint8_t)fc[t];
+            set.filt_res[t] = (uint8_t)fr[t];
+            set.filt_mode[t] = fm[t];
+        }
+    }
     set.bpm = (int16_t)z_bpm();
     set.swing = (int8_t)z_swing();
     /* track_voice / track_engine / mode / plock are UI state — leave them */
@@ -942,6 +977,12 @@ static void settings_defaults(void)
             set.params[v][i] = (int16_t)z_param_get(v, i);
         set.lfo_rate[v] = 50;
         set.lfo_depth[v] = 0;
+        set.filt_cut[v] = 100;
+        set.filt_res[v] = 0;
+        set.filt_mode[v] = Z_FILT_LP;
+        z_filt_set(v, Z_FILT_CUT, 100);
+        z_filt_set(v, Z_FILT_RES, 0);
+        z_filt_set(v, Z_FILT_MODE, Z_FILT_LP);
         {
             int s, j;
             for (s = 0; s < Z_MAX_STEPS; s++) {
@@ -1005,6 +1046,15 @@ static void settings_apply(void)
             z_param_set(v, i, set.params[v][i]);
     }
     z_adsr_restore(set.adsr);
+    {
+        int16_t fc[Z_MAX_TRACKS], fr[Z_MAX_TRACKS];
+        int t;
+        for (t = 0; t < Z_MAX_TRACKS; t++) {
+            fc[t] = set.filt_cut[t];
+            fr[t] = set.filt_res[t];
+        }
+        z_filt_restore(fc, fr, set.filt_mode);
+    }
     arm_tracks();
 }
 
@@ -1358,6 +1408,62 @@ static void draw_lfo(void)
     cv_blit(0, 0);
 }
 
+
+static const char *filt_mode_say(int m)
+{
+    if (m == Z_FILT_BP) return "BP";
+    if (m == Z_FILT_HP) return "HP";
+    return "LP";
+}
+
+static void draw_filt(void)
+{
+    char t[32];
+    int v = cur_voice();
+    int j;
+    int cut = z_filt_get(v, Z_FILT_CUT);
+    int res = z_filt_get(v, Z_FILT_RES);
+    int mode = z_filt_get(v, Z_FILT_MODE);
+    static const char *const NAMES[3] = { "CUTOFF", "RES", "MODE" };
+    static const char *const KLAB[4] = { "K1", "K2", "K3", "K4" };
+    uint32_t now = plat_ms();
+
+    cv_begin(240, 240, UI_BG);
+    cv_text(8, 6, &FONT_B, "FILTER", UI_INK);
+    cv_text(234 - text_w(&FONT_XS, voice_say(set.voice)), 10, &FONT_XS, voice_say(set.voice), UI_MUTED);
+    if (now < ui.msg_until && ui.msg[0][0]) {
+        int32_t x = cv_text(8, 26, &FONT_XS, ui.msg[0], UI_INK);
+        if (ui.msg[1][0])
+            cv_text(x + 6, 26, &FONT_XS, ui.msg[1], UI_PINK);
+    }
+    for (j = 0; j < 4; j++) {
+        int32_t x = 6 + (j % 2) * 116;
+        int32_t y = 44 + (j / 2) * 90;
+        cv_rect(x, y, 112, 82, UI_INK);
+        cv_rect(x + 1, y + 1, 110, 80, UI_CARD);
+        cv_text(x + 6, y + 62, &FONT_XS, KLAB[j], UI_MUTED);
+        if (j < 3) {
+            cv_text(x + 6, y + 6, &FONT_XS, NAMES[j], UI_INK);
+            if (j == 2) {
+                cv_text(x + 6, y + 30, &FONT_B, filt_mode_say(mode), UI_PINK);
+            } else {
+                int val = (j == 0) ? cut : res;
+                int32_t bw = (int32_t)val;
+                if (bw < 0) bw = 0;
+                if (bw > 100) bw = 100;
+                int_text(val, t);
+                cv_text(x + 106 - text_w(&FONT_B, t), y + 4, &FONT_B, t, UI_INK);
+                cv_rect(x + 6, y + 28, 100, 8, RGB(40, 44, 50));
+                if (bw > 0)
+                    cv_rect(x + 6, y + 28, bw, 8, UI_PINK);
+            }
+        } else {
+            cv_text(x + 6, y + 6, &FONT_XS, "—", UI_MUTED);
+        }
+    }
+    cv_blit(0, 0);
+}
+
 /* Empty per-hit dialog (nudge / probability / … later). Long-press a lit white key. */
 static void draw_trig(void)
 {
@@ -1539,6 +1645,10 @@ static void draw(void)
     }
     if (ui.panel == PANEL_LFO) {
         draw_lfo();
+        return;
+    }
+    if (ui.panel == PANEL_FILT) {
+        draw_filt();
         return;
     }
     if (ui.panel == PANEL_TRIG) {
@@ -1764,6 +1874,15 @@ static void input(void)
             mark_dirty();
             app_say(set.mode == MODE_SEQ ? "SEQ" : "LIVE", voice_say(set.voice));
             break;
+        case B_SEL:
+            if (ui.panel == PANEL_FILT) {
+                set_panel(PANEL_MAIN);
+                app_say(set.mode == MODE_SEQ ? "SEQ" : "LIVE", voice_say(set.voice));
+            } else {
+                set_panel(PANEL_FILT);
+                app_say("FILTER", voice_say(set.voice));
+            }
+            break;
         case B_ENV:
             if (ui.panel == PANEL_ENV) {
                 set_panel(PANEL_MAIN);
@@ -1970,6 +2089,41 @@ static void input(void)
             }
             continue;
         }
+        if (ui.panel == PANEL_FILT) {
+            int pls = plock_hold_step();
+            int which = -1;
+            if ((int)k == EN_K1) which = Z_FILT_CUT;
+            else if ((int)k == EN_K2) which = Z_FILT_RES;
+            else if ((int)k == EN_K3) which = Z_FILT_MODE;
+            if (which >= 0) {
+                int base = z_filt_get(v, which);
+                int nv, mx = (which == Z_FILT_MODE) ? Z_FILT_HP : 100;
+                if (pls >= 0) {
+                    int i;
+                    for (i = 0; i < PLOCK_SLOTS; i++)
+                        if (set.plock[v][pls][i].kind == PL_FILT && set.plock[v][pls][i].id == (uint8_t)which)
+                            base = set.plock[v][pls][i].val;
+                }
+                nv = clampi(base + (int)e, 0, mx);
+                if (nv != base) {
+                    static const char *const FN[3] = { "CUTOFF", "RES", "MODE" };
+                    if (pls >= 0) {
+                        plock_upsert(v, pls, PL_FILT, (uint8_t)which, (int16_t)nv);
+                        z_filt_set(v, which, nv);
+                        ui.hold_fired = HOLD_PLOCK;
+                        app_say("LOCK", FN[which]);
+                    } else {
+                        z_filt_set(v, which, nv);
+                        set.filt_cut[v] = (uint8_t)z_filt_get(v, Z_FILT_CUT);
+                        set.filt_res[v] = (uint8_t)z_filt_get(v, Z_FILT_RES);
+                        set.filt_mode[v] = (uint8_t)z_filt_get(v, Z_FILT_MODE);
+                        mark_dirty();
+                        if (!z_playing()) app_say(FN[which], "");
+                    }
+                }
+            }
+            continue;
+        }
         if (ui.panel == PANEL_TRIG) {
             int step = (int)ui.trig_step;
             if (step < 0 || step >= Z_MAX_STEPS) step = 0;
@@ -2054,6 +2208,8 @@ static void input(void)
             bled |= 1u << B_ENV;
         else if (ui.panel == PANEL_LFO)
             bled |= 1u << B_LFO;
+        else if (ui.panel == PANEL_FILT)
+            bled |= 1u << B_SEL;
         if (ui.panel == PANEL_EDIT)
             bled |= 1u << B_EDIT;
         if (set.mode == MODE_LIVE && ui.panel == PANEL_MAIN) {
@@ -2125,6 +2281,9 @@ int app_expect(const char *what, int *got)
     }
     if (!strcmp(what, "ppage")) { *got = ui.param_page; return 1; }
     if (!strcmp(what, "pcnt")) { *got = z_param_count(v); return 1; }
+    if (!strcmp(what, "fcut")) { *got = z_filt_get(v, Z_FILT_CUT); return 1; }
+    if (!strcmp(what, "fres")) { *got = z_filt_get(v, Z_FILT_RES); return 1; }
+    if (!strcmp(what, "fmode")) { *got = z_filt_get(v, Z_FILT_MODE); return 1; }
     if (!strcmp(what, "edest")) { *got = ui.env_dest; return 1; }
     if (!strcmp(what, "atk")) { *got = z_adsr_get(v, (int)ui.env_dest, Z_ADSR_A); return 1; }
     if (!strcmp(what, "dcy")) { *got = z_adsr_get(v, (int)ui.env_dest, Z_ADSR_D); return 1; }

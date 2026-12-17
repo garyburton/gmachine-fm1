@@ -94,7 +94,7 @@ int  z_lane_current_step(int track);    /* last fired step in this lane's cycle 
  * Prefer z_track_set_kind. */
 void z_lane_retarget(int from_voice, int to_voice);
 
-#define Z_PARAM_MAX 12
+#define Z_PARAM_MAX 10
 typedef struct {
     const char *name;
     int16_t min, max, def;
@@ -114,6 +114,14 @@ int z_adsr_get(int track, int dest, int which);
 void z_adsr_set(int track, int dest, int which, int v);
 void z_adsr_snapshot(int16_t out[Z_NTRACK][Z_NDEST][Z_NADSR]);
 void z_adsr_restore(const int16_t in[Z_NTRACK][Z_NDEST][Z_NADSR]);
+
+/* Per-track FILTER page (not EDIT). which: 0=CUTOFF 1=RES 2=MODE(LP/BP/HP). */
+enum { Z_FILT_CUT = 0, Z_FILT_RES = 1, Z_FILT_MODE = 2 };
+enum { Z_FILT_LP = 0, Z_FILT_BP = 1, Z_FILT_HP = 2 };
+int z_filt_get(int track, int which);
+void z_filt_set(int track, int which, int v);
+void z_filt_snapshot(int16_t cut[Z_NTRACK], int16_t res[Z_NTRACK], uint8_t mode[Z_NTRACK]);
+void z_filt_restore(const int16_t cut[Z_NTRACK], const int16_t res[Z_NTRACK], const uint8_t mode[Z_NTRACK]);
 
 void z_trigger(int track, float velocity);
 /* Optional hooks around sequencer hits (parameter locks). pre runs before

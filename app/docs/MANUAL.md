@@ -15,12 +15,13 @@ Back up flash with M-Flasher first. Never erase `0x0–0x3FFF`.
 |---|---|
 | PLAY | run / stop |
 | SELECT | BPM (SEQ/LIVE); **EDIT** param page; **ENV** destination amp/filter/pitch |
-| SEQ | LIVE ↔ SEQ (exits EDIT / ENV / LFO / TRIG) |
+| SEQ | LIVE ↔ SEQ (exits EDIT / ENV / LFO / FILTER / TRIG) |
 | PRESET | **engine for current track**: ANA → FM → Braids pitched → Braids drums |
 | ENV | sticky **ADSR** page (shape + K1–4 = A/D/S/R; LED sticky) |
 | LFO | sticky **LFO** page (RATE / DEPTH stubs; LED sticky) |
+| SEL | sticky **FILTER** (CUTOFF · RES · MODE LP/BP/HP) — per track, all engines |
 | EDIT | sticky **tone / FM / Braids Timbre·Color** params (LED sticky) |
-| K1–K4 | SEQ: k / n / rot / swing · EDIT: tone · ENV: A/D/S/R · LFO: rate/depth · **TRIG: pitch** |
+| K1–K4 | SEQ: k / n / rot / swing · EDIT: tone · ENV: A/D/S/R · LFO: rate/depth · FILTER: cut/res/mode · **TRIG: pitch** |
 | GLO | noop alone; **hold a step + GLO** clears that step’s parameter locks |
 | SAVE | store settings |
 | OCT− / OCT+ | **LIVE**: track count −/+ (min 1, max 8) · **SEQ** when n>16: step page 1 / 2 |
@@ -38,8 +39,12 @@ Back up flash with M-Flasher first. Never erase `0x0–0x3FFF`.
 
 ## Sound edit
 
+**FILTER** (SEL) — sticky per-track multimode filter (stmlib Svf): **CUTOFF · RES · MODE** (LP/BP/HP).
+Applies after the voice on every engine (ANA/FM/Braids). Not part of EDIT recipes.
+
 **EDIT** — engine-aware params for the selected track.
-ANA/FM: page 1 starts **LEVEL · CUTOFF · RES · …** (CUTOFF/RES = resonant LPF); more tone/FM pages follow.
+ANA/FM: page 1 starts **LEVEL · …** tone/FM recipe (no CUTOFF/RES here — use FILTER).
+Braids: **LEVEL · TIMBRE · COLOR** (MI per-shape names).
 Braids (pitched or drums): **one page** — **LEVEL** plus the model’s **TIMBRE** and **COLOR** under their MI names (e.g. SAW SUB → SHAPE · SUB; KICK → DECAY · BRIGHT). ALGO still picks the shape/model.
 **SELECT** pages groups of 4. Changing a param auditions when
 stopped; silent while playing (LEVEL still live-applies; Braids TIMBRE/COLOR push live too). Press the same button again or SEQ to leave.
@@ -66,7 +71,7 @@ bright; empty in-range steps dim.
 Elektron-style, per track, up to **3** locks per step:
 
 1. SEQ mode — hold any in-range **white** step (ON or OFF).
-2. Open **EDIT**, **ENV**, or **LFO**.
+2. Open **EDIT**, **ENV**, **LFO**, or **FILTER**.
 3. Turn **K1–K4** — locks whatever those knobs control now (`LOCK …`).
 4. **Hold step + GLO** clears that step’s locks (`UNLOCK`).
 

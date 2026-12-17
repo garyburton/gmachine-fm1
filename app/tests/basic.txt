@@ -51,6 +51,27 @@ expect lrate 53
 tap LFO
 wait 30
 expect panel 0
+
+# FILTER sticky page (SEL) — per-track, not EDIT
+tap SEL
+wait 30
+expect panel 5
+expect fcut 100
+expect fres 0
+expect fmode 0
+turn K1 -20
+wait 30
+expect fcut 80
+turn K2 10
+wait 30
+expect fres 10
+turn K3 1
+wait 30
+expect fmode 1
+tap SEL
+wait 30
+expect panel 0
+
 tap PLAY
 wait 50
 expect playing 1
@@ -292,7 +313,7 @@ expect engine 0
 # ANA kick still has full recipe page count
 tap EDIT
 wait 30
-expect pcnt 12
+expect pcnt 10
 tap EDIT
 wait 30
 # Braids wraps by index — land on CSAW before TRIG smoke
