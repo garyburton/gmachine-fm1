@@ -36,13 +36,11 @@
  * per-core state collapses back to one word and the race returns with no
  * symptom until a digital shape is played on two cores. Verified with
  * `clang -target pi32v2 -dM -E -x c /dev/null`. */
-#if defined(__PI32V2__) || defined(FM1_TARGET_PI32V2)
-static inline uint32_t fm1_core_id(void)
-{
-    uint32_t v;
-    __asm__ volatile("%0 = cnum" : "=r"(v));
-    return v < FM1_NCORES ? v : 0u;
-}
+#if defined(__PI32V2__) || defined(FM1_TARGET_PI32V2) || defined(__GCC_PI32V2__)
+/* GMACHINE: Braids runs on one core. Returning 0 skips cnum inline asm, which
+ * fm1-base's release check rejects outside the BSP. Dual-core Random split is
+ * unused here (md-one needed it; we do not). */
+static inline uint32_t fm1_core_id(void) { return 0u; }
 #else
 /* ON A HOST there is no cnum, and returning a constant 0 was WRONG ONCE the
  * test double existed: it runs the worker as a thread in the same process,

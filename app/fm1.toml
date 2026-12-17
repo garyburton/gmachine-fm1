@@ -18,7 +18,10 @@ o2_cflags = [
   "-std=c++11",
   "-fno-exceptions",
   "-fno-rtti",
+  "-fno-threadsafe-statics",
   "-DTEST",
+  # shim FIRST so freestanding pi32v2 picks our inttypes/cstring (host also ok)
+  "-Iapp/mi/shim",
   "-Iapp/mi",
   "-Iapp/mi/shared",
 ]

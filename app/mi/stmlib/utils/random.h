@@ -37,7 +37,7 @@
 // both a data race and a source of non-determinism (which would take every
 // hash-based test with it). fm1_core_id() is 0 on a host and on single-core
 // builds, so nothing changes there. See docs/BRAIDS_PORT.md.
-#include "fm1_core.h"
+#include "shared/fm1_core.h"
 
 namespace stmlib {
 

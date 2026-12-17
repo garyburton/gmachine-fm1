@@ -41,7 +41,7 @@
 // For FM1_SAMPLE_HZ. See kVowelFormantScaleQ14 below for what it is for.
 // Two levels, not three: this file is dsp/mi/braids/, where patch 0001's
 // random.h is dsp/mi/stmlib/utils/.
-#include "fm1_clock.h"
+#include "shared/fm1_clock.h"   /* not bare fm1_clock.h — BSP chip/ shadows that name */
 
 namespace braids {
   

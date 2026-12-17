@@ -8,10 +8,14 @@
 #if !defined(__PI32V2__) && !defined(FM1_TARGET_PI32V2)
 /* Host thread-local core id for stmlib::Random (see mi/shared/fm1_core.h). */
 __thread uint32_t fm1_host_core_id;
+#define GM_BRAIDS_POOL
+#else
+/* MacroOscillator delay lines are ~17KB/voice — keep out of .bss (RAM cap 96KB). */
+#define GM_BRAIDS_POOL __attribute__((section(".pool")))
 #endif
 
-static fm1::BraidsVoice g_voice[GM_BRAIDS_VOICES];
-static int16_t g_tmp[256];
+static fm1::BraidsVoice g_voice[GM_BRAIDS_VOICES] GM_BRAIDS_POOL;
+static int16_t g_tmp[256] GM_BRAIDS_POOL;
 
 static const braids::MacroOscillatorShape kPitched[] = {
     braids::MACRO_OSC_SHAPE_CSAW,
