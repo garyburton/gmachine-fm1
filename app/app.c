@@ -2124,6 +2124,7 @@ int app_expect(const char *what, int *got)
         return 1;
     }
     if (!strcmp(what, "ppage")) { *got = ui.param_page; return 1; }
+    if (!strcmp(what, "pcnt")) { *got = z_param_count(v); return 1; }
     if (!strcmp(what, "edest")) { *got = ui.env_dest; return 1; }
     if (!strcmp(what, "atk")) { *got = z_adsr_get(v, (int)ui.env_dest, Z_ADSR_A); return 1; }
     if (!strcmp(what, "dcy")) { *got = z_adsr_get(v, (int)ui.env_dest, Z_ADSR_D); return 1; }

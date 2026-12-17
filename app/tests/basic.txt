@@ -252,6 +252,60 @@ tap EDIT
 wait 30
 expect edit 0
 
+turn PRESET 2
+wait 30
+expect engine 2
+expect voice 0
+tap EDIT
+wait 30
+expect edit 1
+expect pcnt 3
+expect ppage 0
+expect p0 100
+tap EDIT
+wait 30
+expect edit 0
+turn ALGO 2
+wait 30
+expect voice 2
+tap EDIT
+wait 30
+expect edit 1
+expect pcnt 3
+# SAW SUB TIMBRE (SHAPE) default mid
+turn K2 10
+wait 30
+expect p0 100
+tap EDIT
+wait 30
+turn PRESET 1
+wait 30
+expect engine 3
+tap EDIT
+wait 30
+expect pcnt 3
+tap EDIT
+wait 30
+turn PRESET -3
+wait 30
+expect engine 0
+# ANA kick still has full recipe page count
+tap EDIT
+wait 30
+expect pcnt 12
+tap EDIT
+wait 30
+# Braids wraps by index — land on CSAW before TRIG smoke
+turn PRESET 2
+wait 30
+expect engine 2
+turn ALGO -2
+wait 30
+expect voice 0
+turn PRESET -2
+wait 30
+expect engine 0
+
 # Braids PRESET 2/3 + TRIG pitch (GM0E)
 turn K1 4
 wait 30

@@ -38,10 +38,11 @@ Back up flash with M-Flasher first. Never erase `0x0–0x3FFF`.
 
 ## Sound edit
 
-**EDIT** — tone / FM / Braids params for the selected voice. Page 1 always starts
-**LEVEL · CUTOFF · RES · …** (CUTOFF/RES drive a resonant LPF on ANA/FM; Braids uses TIMBRE/COLOR via later slots).
+**EDIT** — engine-aware params for the selected track.
+ANA/FM: page 1 starts **LEVEL · CUTOFF · RES · …** (CUTOFF/RES = resonant LPF); more tone/FM pages follow.
+Braids (pitched or drums): **one page** — **LEVEL** plus the model’s **TIMBRE** and **COLOR** under their MI names (e.g. SAW SUB → SHAPE · SUB; KICK → DECAY · BRIGHT). ALGO still picks the shape/model.
 **SELECT** pages groups of 4. Changing a param auditions when
-stopped; silent while playing (LEVEL still live-applies). Press the same button again or SEQ to leave.
+stopped; silent while playing (LEVEL still live-applies; Braids TIMBRE/COLOR push live too). Press the same button again or SEQ to leave.
 
 **ENV** — ADSR shape for the selected destination. K1–K4 = A / D / S / R.
 **SELECT** scrolls **AMP** (wired amp envelope) → **FILTER** → **PITCH** (stored + light hooks).
